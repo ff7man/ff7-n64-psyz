@@ -2,17 +2,30 @@
 
 An experimental port of *Final Fantasy VII* (PS1, USA) to the Nintendo 64,
 built from a C decompilation running on [PSY-Z](https://github.com/Xeeynamo/psyz)
-and [libdragon](https://github.com/DragonMinded/libdragon).
+and [libdragon](https://github.com/DragonMinded/libdragon) and the ai assisted decomp by [alan09086](https://github.com/alan09086/ff7-decomp/). A fork of [gopher64](https://github.com/ff7man/gopher64-mcp) was made to assist with development and debugging. 
 
-It is a work in progress. Contributions are welcome.
+This is currently a work in progress. Contributions are welcome.
+
+If you aren't ok with AI development this project is not for you. 
 
 **No game data is included.** You need your own copies of the three discs.
+
+## Why does this build exist?
+
+There are already two projects out there to put ff7 on the n64 and have better performance.
+
+- https://github.com/pepasjc/ff7-n64 
+- https://chronoarm.com/chrono64-ff7
+
+However they have yet to share the source code to how they did what they did. They provide binaries that build their roms and I don't think that is right, so I started this effort. I hope they change their minds. This project is only a day old and works pretty well with minimal optimizations.
+
+Pepasofts version removes some graphics and overhauls menus for performance while requiring 4 cartridges and a memory card. Chrono64's avoided doing that and using a single cartridge with an SD card image of the game assets. This build takes Chrono64's cleaner approach. 
 
 ## State
 
 - Boots through the intro screens into the game; Start skips the opening movie.
-- Performance is not there yet; this is the most obvious place to help.
-- Expect bugs. Only the early game has had any real play testing.
+- Performance is not there yet. Noticeable lag exists in multiple places. PRs and forks are welcome.
+- Expect bugs. Only the early game has had any real play testing and is very new.
 
 ## Layout
 
@@ -76,7 +89,9 @@ It is a work in progress. Contributions are welcome.
 ## Running
 
 Copy `ff7.dat` to the root of your flashcart's SD card and load
-`ff7_slim.z64`. For an emulator with SD card support, `./make_sdcard.sh` makes
+`ff7_slim.z64`. Tested working on an ED64 Plus with 8mb memory addon. 
+
+For an emulator with SD card support (Gopher), `./make_sdcard.sh` makes
 an image.
 
 ## Credits and licences
