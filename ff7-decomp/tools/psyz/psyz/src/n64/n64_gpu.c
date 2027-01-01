@@ -60,7 +60,9 @@ static surface_t* s_last_fb = NULL;
 static surface_t* s_prev_presented_fb = NULL;
 static int s_prev_presented_disp_y = -1;
 static int s_last_sprt_mode = -1;
-static u32 s_last_sprt_col = 0xFFFFFFFFu;
+// Last RGBA sent as the sprite prim colour. Wider than a colour so "unknown" cannot match opaque white.
+#define SPRT_COL_UNKNOWN UINT64_MAX
+static uint64_t s_last_sprt_col = SPRT_COL_UNKNOWN;
 static const surface_t* s_last_surf = NULL;
 
 static uint32_t s_mru_k1_hi = 0;
@@ -255,7 +257,7 @@ static void EnsureRdpAttached(void) {
         }
         ApplyPs1Scissor();
         s_last_sprt_mode = -1;
-        s_last_sprt_col = 0xFFFFFFFFu;
+        s_last_sprt_col = SPRT_COL_UNKNOWN;
         s_last_surf = NULL;
     }
 }
@@ -1264,7 +1266,7 @@ static void SetRdpStdModeCached(int combiner_id, int alpha_cmp, bool semi, int a
     }
     SetRdpBlender(semi, eff_abr);
     s_last_sprt_mode = key;
-    s_last_sprt_col = 0xFFFFFFFFu;
+    s_last_sprt_col = SPRT_COL_UNKNOWN;
 }
 
 // ---- 2D Sprite Batcher (20x15 screen-cell dependency tracking) ----
@@ -1351,9 +1353,10 @@ static void FlushSpriteBatch(void) {
                     continue;
                 }
             }
-            if (!raw_i && b->col != s_last_sprt_col) {
+            u32 rgba = (b->col << 8) | 0xFFu;
+            if (!raw_i && rgba != s_last_sprt_col) {
                 rdpq_set_prim_color(RGBA32((b->col >> 16) & 0xFF, (b->col >> 8) & 0xFF, b->col & 0xFF, 255));
-                s_last_sprt_col = b->col;
+                s_last_sprt_col = rgba;
             }
             rdpq_texture_rectangle(TILE0, b->x0, b->y0, b->x1, b->y1, (float)b->s0, (float)b->t0);
             b->surf = NULL;
@@ -2921,7 +2924,7 @@ static void MC_Complete(void) {
     }
     ApplyPs1Scissor();
     s_last_sprt_mode = -1;
-    s_last_sprt_col = 0xFFFFFFFFu;
+    s_last_sprt_col = SPRT_COL_UNKNOWN;
     s_last_surf = NULL;
     mc.matching = 0;
     mc.hits++;
@@ -3496,7 +3499,7 @@ static void N64_BlitCurrentMovieFrame(void) {
     rdpq_set_scissor(0, 0, s_cur_fb->width, s_cur_fb->height);
     yuv_blitter_run(&s_movie_blitter, &yf);
     s_last_sprt_mode = -1;
-    s_last_sprt_col = 0xFFFFFFFFu;
+    s_last_sprt_col = SPRT_COL_UNKNOWN;
     s_last_surf = NULL;
     ApplyPs1Scissor();
 }
