@@ -297,6 +297,51 @@ elseif(N64)
     list(APPEND PSYZ_SOURCES src/n64/n64_gpu.c)
     list(APPEND PSYZ_SOURCES src/n64/n64_file.c)
     list(APPEND PSYZ_SOURCES src/n64/n64_cd.c)
+    option(FF7_SPU_RSP "Mix the SPU voices on the RSP" ON)
+    option(FF7_SPU_COMPARE "Run the C and RSP voice mixers and log differences" OFF)
+    if(FF7_SPU_RSP)
+        # RSP microcode: same steps as the "rsp*.S" rule in libdragon's n64.mk
+        set(_ucode ${CMAKE_CURRENT_BINARY_DIR}/rsp_psxspu)
+        set(_sym _binary_rsp_psxspu)
+        set(_wrap)
+        foreach(sec text data meta)
+            list(APPEND _wrap
+                COMMAND ${N64_INST}/bin/mips64-elf-objcopy -O binary -j .${sec}
+                    rsp_psxspu.elf rsp_psxspu.${sec}.bin)
+        endforeach()
+        # .meta is empty for this overlay but must not have zero size
+        list(APPEND _wrap COMMAND sh -c
+            "[ -s rsp_psxspu.meta.bin ] || printf '\\0' > rsp_psxspu.meta.bin")
+        foreach(sec text data meta)
+            list(APPEND _wrap
+                COMMAND ${N64_INST}/bin/mips64-elf-objcopy -I binary
+                    -O elf32-bigmips -B mips4300
+                    --redefine-sym ${_sym}_${sec}_bin_start=rsp_psxspu_${sec}_start
+                    --redefine-sym ${_sym}_${sec}_bin_end=rsp_psxspu_${sec}_end
+                    --redefine-sym ${_sym}_${sec}_bin_size=rsp_psxspu_${sec}_size
+                    --set-section-alignment .data=16 --rename-section .text=.data
+                    rsp_psxspu.${sec}.bin rsp_psxspu.${sec}.o)
+        endforeach()
+        add_custom_command(
+            OUTPUT ${_ucode}.o
+            COMMAND ${CMAKE_C_COMPILER} -march=mips1 -mabi=32 -Wa,--fatal-warnings
+                -I${N64_INST}/mips64-elf/include -DLIBDRAGON_PREVIEW=2 -g
+                -L${N64_INST}/mips64-elf/lib -nostartfiles -Wl,-Trsp.ld
+                -Wl,--gc-sections -o rsp_psxspu.elf
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/n64/rsp_psxspu.S
+            ${_wrap}
+            COMMAND ${N64_INST}/bin/mips64-elf-ld -relocatable rsp_psxspu.text.o
+                rsp_psxspu.data.o rsp_psxspu.meta.o -o rsp_psxspu.o
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/n64/rsp_psxspu.S
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/n64/psxspu_rsp.h
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            VERBATIM)
+        list(APPEND PSYZ_SOURCES ${_ucode}.o)
+        add_compile_definitions(FF7_SPU_RSP)
+        if(FF7_SPU_COMPARE)
+            add_compile_definitions(FF7_SPU_COMPARE)
+        endif()
+    endif()
     option(FF7_PROFILE "Log a sampling profile and frame counters" OFF)
     if(FF7_PROFILE)
         list(APPEND PSYZ_SOURCES src/n64/n64_prof.c)

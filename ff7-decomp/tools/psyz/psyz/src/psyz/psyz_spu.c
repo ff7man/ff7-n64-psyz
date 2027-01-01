@@ -5,6 +5,9 @@
 #include <psyz/log.h>
 #include <assert.h>
 #include <string.h>
+#ifdef FF7_SPU_COMPARE
+#include <stdlib.h>
+#endif
 #include "spu_voice.h"
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
@@ -25,7 +28,11 @@ _Static_assert(
 
 // Full SPU state
 struct PsyzSpuState {
+#ifdef N64
+    u8 ram[PSYZ_SPU_RAM_SIZE] __attribute__((aligned(16))); // RSP DMAs it
+#else
     u8 ram[PSYZ_SPU_RAM_SIZE];
+#endif
 
     // Transfer address (byte address into SPU RAM)
     unsigned transfer_addr;
@@ -52,6 +59,19 @@ static struct PsyzSpuState spu;
 
 u8* Psyz_SpuGetRam(void) { return spu.ram; }
 
+#if defined(N64) && defined(FF7_SPU_RSP)
+static void spu_rsp_idle(void);
+static void rsp_clear_voices(void);
+#include <n64sys.h>
+// The RSP reads SPU RAM from RDRAM, possibly after the mix call returned: wait
+// for it before changing the RAM and write the cache back after.
+#define SPU_RAM_BEGIN() spu_rsp_idle()
+#define SPU_RAM_END(addr, size) data_cache_hit_writeback(&spu.ram[addr], size)
+#else
+#define SPU_RAM_BEGIN() ((void)0)
+#define SPU_RAM_END(addr, size) ((void)0)
+#endif
+
 void Psyz_SpuInit(void) {
     if (spu.initialized)
         return;
@@ -65,7 +85,12 @@ static void spu_reset(void) {
     for (int v = 0; v < PSYZ_SPU_NUM_VOICES; v++) {
         _spu_RXX->rxx.voice[v].volumex = 0;
     }
+    SPU_RAM_BEGIN();
     memset(&spu, 0, sizeof(spu));
+    SPU_RAM_END(0, PSYZ_SPU_RAM_SIZE);
+#if defined(N64) && defined(FF7_SPU_RSP)
+    rsp_clear_voices();
+#endif
 }
 
 static void spu_reset_hot(void) {
@@ -73,6 +98,7 @@ static void spu_reset_hot(void) {
     memcpy(saved_ram, spu.ram, PSYZ_SPU_RAM_SIZE);
     spu_reset();
     memcpy(spu.ram, saved_ram, PSYZ_SPU_RAM_SIZE);
+    SPU_RAM_END(0, PSYZ_SPU_RAM_SIZE);
 }
 
 void Psyz_SpuReset(int hot) {
@@ -108,12 +134,14 @@ void Psyz_SpuSetTransferAddr(unsigned int addr) {
 unsigned int Psyz_SpuGetTransferAddr(void) { return spu.transfer_addr; }
 
 void Psyz_SpuFifoWrite(unsigned short word) {
+    SPU_RAM_BEGIN();
 #ifdef PLATFORM_LE
     *(unsigned short*)&spu.ram[spu.transfer_addr] = word;
 #else
     spu.ram[spu.transfer_addr] = (unsigned char)(word & 0xFF);
     spu.ram[spu.transfer_addr + 1] = (unsigned char)((word >> 8) & 0xFF);
 #endif
+    SPU_RAM_END(spu.transfer_addr, 2);
     spu.transfer_addr = (spu.transfer_addr + 2) & (PSYZ_SPU_RAM_SIZE - 1);
 }
 
@@ -136,11 +164,15 @@ void Psyz_SpuMemRead(unsigned int offset, void* dst, unsigned int size) {
 void Psyz_SpuMemWrite(unsigned int offset, const void* src, unsigned int size) {
     unsigned int start = offset & (PSYZ_SPU_RAM_SIZE - 1);
     unsigned int head = PSYZ_SPU_RAM_SIZE - start;
+    SPU_RAM_BEGIN();
     if (size <= head) {
         memcpy(&spu.ram[start], src, size);
+        SPU_RAM_END(start, size);
     } else {
         memcpy(&spu.ram[start], src, head);
         memcpy(&spu.ram[0], (const unsigned char*)src + head, size - head);
+        SPU_RAM_END(start, head);
+        SPU_RAM_END(0, size - head);
     }
 }
 
@@ -427,6 +459,49 @@ static void spu_tick(short* out) {
 }
 
 #ifdef N64
+#ifdef FF7_SPU_COMPARE
+static short s_cmp_cd[512 * 2];
+static int s_cmp_cd_on;
+#endif
+#ifdef FF7_SPU_RSP
+// CD audio at 16 kHz with its volume applied, into a stereo buffer, consuming
+// the ring as spu_pull_chunk_16000 does. Returns 0 if there was none.
+static int spu_cd_16000(
+    short* out, int chunk, int cvl, int cvr) {
+    int any = 0;
+    memset(out, 0, (size_t)chunk * 2 * sizeof(short));
+    for (int i = 0; i < chunk; i++) {
+        if (spu.cd_ring_count < CD_RING_LOW_WATER) {
+            size_t space = CD_RING_FRAMES - spu.cd_ring_count;
+            size_t write_pos = (spu.cd_ring_read + spu.cd_ring_count) & CD_RING_MASK;
+            size_t c = CD_RING_FRAMES - write_pos;
+            if (c > space) c = space;
+            size_t got = Psyz_CdPullSamples(&spu.cd_ring[write_pos * 2], c);
+            spu.cd_ring_count += got;
+            if (spu.cd_ring_count == 0) break;
+        }
+        int cd_left = 0, cd_right = 0;
+        unsigned step_cd = (i & 3) ? 3u : 2u;
+        if (spu.cd_ring_count >= step_cd) {
+            cd_left = spu.cd_ring[spu.cd_ring_read * 2];
+            cd_right = spu.cd_ring[spu.cd_ring_read * 2 + 1];
+            spu.cd_ring_read = (spu.cd_ring_read + step_cd) & CD_RING_MASK;
+            spu.cd_ring_count -= step_cd;
+        } else if (spu.cd_ring_count > 0) {
+            cd_left = spu.cd_ring[spu.cd_ring_read * 2];
+            cd_right = spu.cd_ring[spu.cd_ring_read * 2 + 1];
+            spu.cd_ring_read = (spu.cd_ring_read + spu.cd_ring_count) & CD_RING_MASK;
+            spu.cd_ring_count = 0;
+        }
+        out[i * 2] = clamp16((cd_left * cvl) >> 15);
+        out[i * 2 + 1] = clamp16((cd_right * cvr) >> 15);
+        any = 1;
+    }
+    return any;
+}
+#endif
+
+#if !defined(FF7_SPU_RSP) || defined(FF7_SPU_COMPARE)
 // Fast VR4300 voice-outer / sample-inner 16000 Hz mixer (skips ADSR_OFF voices in 0 cycles)
 static int32_t s_n64_mix_buf[512 * 2] __attribute__((aligned(16)));
 
@@ -476,6 +551,14 @@ static void spu_pull_chunk_16000(short* out, int chunk) {
         }
     }
 
+#ifdef FF7_SPU_COMPARE
+    // reuse what the RSP pass pulled, so the stream is consumed once
+    if (s_cmp_cd_on) {
+        for (int i = 0; i < chunk * 2; i++) {
+            s_n64_mix_buf[i] += s_cmp_cd[i];
+        }
+    }
+#else
     if ((spucnt & SPU_CTRL_MASK_CD_AUDIO_ENABLE) && (rxx->cd_vol.left || rxx->cd_vol.right)) {
         int cvl = rxx->cd_vol.left;
         int cvr = rxx->cd_vol.right;
@@ -506,6 +589,7 @@ static void spu_pull_chunk_16000(short* out, int chunk) {
             s_n64_mix_buf[i * 2 + 1] += (cd_right * cvr) >> 15;
         }
     }
+#endif
 
     int mvl = clamp15(rxx->main_vol.left);
     int mvr = clamp15(rxx->main_vol.right);
@@ -522,7 +606,27 @@ static void spu_pull_chunk_16000(short* out, int chunk) {
     }
 }
 #endif
+#ifdef FF7_SPU_RSP
+#include "psyz_spu_rsp.inc"
+#endif
+#endif
 
+#if defined(N64) && defined(FF7_SPU_RSP)
+// Synchronous form; `out` must be 16-byte aligned and num_frames even. The
+// audio pump queues ahead with Psyz_SpuRspQueue instead.
+void Psyz_SpuPullSamples(short* out, int num_frames) {
+    for (int pos = 0; pos < num_frames; pos += 512) {
+        int chunk = num_frames - pos < 512 ? num_frames - pos : 512;
+#ifdef FF7_SPU_COMPARE
+        rsp_compare(&out[pos * 2], chunk);
+#else
+        spu_rsp_wait(Psyz_SpuRspQueue(&out[pos * 2], chunk));
+        data_cache_hit_invalidate(
+            &out[pos * 2], (chunk * 4 + 15) & ~15);
+#endif
+    }
+}
+#else
 void Psyz_SpuPullSamples(short* out, int num_frames) {
     if (!spu.initialized) {
         memset(out, 0, num_frames * 2 * sizeof(short));
@@ -542,3 +646,4 @@ void Psyz_SpuPullSamples(short* out, int num_frames) {
     }
 #endif
 }
+#endif

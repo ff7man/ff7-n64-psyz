@@ -3369,19 +3369,23 @@ void* __wrap_malloc(size_t size) {
 
 // wav64_open and the mixer's playback buffer are allocated with memalign, which
 // would otherwise land on the nearly full newlib heap. Only the movie soundtrack
-// is redirected to region 3: N64_MovieStop releases both before the arena ends.
+// is redirected to region 3, or to region 4 when that one is full (h264 leaves
+// too little of it for the mixer buffer): N64_MovieStop releases both before the
+// arena ends.
 static int s_movie_wav_opening = 0;
 static int s_movie_mixer_buf = 0;
 extern void* __real_memalign(size_t align, size_t size);
 
 void* __wrap_memalign(size_t align, size_t size) {
     if (s_movie_wav_opening && s_movie_arena_active && align <= 64u) {
-        N64MovieUncachedRegion* reg = &s_movie_regions[3];
         uint32_t aligned_sz = (uint32_t)((size + 63u) & ~63u);
-        if (reg->enabled && reg->used + aligned_sz <= reg->cap) {
-            void* p = (void*)(reg->base + reg->used);
-            reg->used += aligned_sz;
-            return p;
+        for (int r = 3; r <= 4; r++) {
+            N64MovieUncachedRegion* reg = &s_movie_regions[r];
+            if (reg->enabled && reg->used + aligned_sz <= reg->cap) {
+                void* p = (void*)(reg->base + reg->used);
+                reg->used += aligned_sz;
+                return p;
+            }
         }
     }
     return __real_memalign(align, size);
@@ -3392,9 +3396,11 @@ void __wrap_free(void* ptr) {
         return;
     }
     uintptr_t a = (uintptr_t)ptr;
-    const N64MovieUncachedRegion* reg = &s_movie_regions[3];
-    if (reg->base != 0 && a >= reg->base && a < reg->base + reg->cap) {
-        return;
+    for (int r = 3; r <= 4; r++) {
+        const N64MovieUncachedRegion* reg = &s_movie_regions[r];
+        if (reg->base != 0 && a >= reg->base && a < reg->base + reg->cap) {
+            return;
+        }
     }
     __real_free(ptr);
 }

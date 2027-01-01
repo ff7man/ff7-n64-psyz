@@ -2,6 +2,7 @@
 #include <psyz.h>
 #include <psyz/log.h>
 #include <audio.h>
+#include <n64sys.h>
 #include <mixer.h>
 #include <wav64.h>
 #include <string.h>
@@ -14,7 +15,18 @@ static volatile int s_audio_ff = 0;
 static int s_audio_pumping = 0;
 static float s_movie_cd_vol_l = 1.0f;
 static float s_movie_cd_vol_r = 1.0f;
+#if defined(FF7_SPU_RSP) && !defined(FF7_SPU_COMPARE)
+// The RSP mixes ahead: up to two buffers are queued and handed to the AI on a
+// later pump, so the CPU does not wait for them.
+#define SPU_QUEUE_AHEAD 2
+static short s_audio_stages[SPU_QUEUE_AHEAD][512 * 2]
+    __attribute__((aligned(16)));
+static unsigned s_audio_ticket[SPU_QUEUE_AHEAD];
+static unsigned s_audio_head = 0;
+static unsigned s_audio_queued = 0;
+#else
 static short s_audio_stage[512 * 2] __attribute__((aligned(16)));
+#endif
 static short s_mixer_stage[512 * 2] __attribute__((aligned(16)));
 
 int Psyz_AudioInit(void) {
@@ -24,6 +36,9 @@ int Psyz_AudioInit(void) {
     Psyz_SpuInit();
     audio_init(16000, 4);
     mixer_init(2);
+#ifdef FF7_SPU_RSP
+    Psyz_SpuRspInit();
+#endif
     mixer_ch_set_limits(0, 16, 32000, 0);
     mixer_ch_set_limits(1, 16, 32000, 0);
     __wav64_init_compression_lvl2();
@@ -48,6 +63,14 @@ void Psyz_AudioUnpause(void) { s_audio_paused = 0; }
 
 void N64_SetAudioFastForward(int on) {
     s_audio_ff = on ? 1 : 0;
+#if defined(FF7_SPU_RSP) && !defined(FF7_SPU_COMPARE)
+    if (on && s_audio_queued) {
+        // wait, so that nothing still writes the buffers, then
+        Psyz_SpuRspWait(s_audio_ticket[(s_audio_head + s_audio_queued - 1) %
+                                       SPU_QUEUE_AHEAD]);
+        s_audio_queued = 0; // drop what was mixed ahead
+    }
+#endif
     if (on && s_audio_inited && mixer_ch_playing(0)) {
         mixer_ch_stop(0);
     }
@@ -62,6 +85,14 @@ void N64_SetMovieCdVolScale(int vol_l, int vol_r) {
     s_movie_cd_vol_r = fr;
 }
 
+#if defined(FF7_SPU_RSP) && !defined(FF7_SPU_COMPARE)
+static void SpuQueueChunk(int nframes) {
+    unsigned i = (s_audio_head + s_audio_queued) % SPU_QUEUE_AHEAD;
+    s_audio_ticket[i] = Psyz_SpuRspQueue(s_audio_stages[i], nframes);
+    s_audio_queued++;
+}
+#endif
+
 void N64_AudioPump(void) {
     if (!s_audio_inited || s_audio_pumping || s_audio_ff) {
         return;
@@ -71,6 +102,22 @@ void N64_AudioPump(void) {
     if (nframes > 512) nframes = 512;
     // Cap to at most 2 buffers per pump call so audio mixing can never starve gameplay
     for (int b = 0; b < 2 && audio_can_write(); b++) {
+#if defined(FF7_SPU_RSP) && !defined(FF7_SPU_COMPARE)
+        short* s_audio_stage = s_audio_stages[s_audio_head];
+        if (!s_audio_paused) {
+            if (!s_audio_queued) {
+                SpuQueueChunk(nframes);
+            }
+            if (!Psyz_SpuRspReady(s_audio_ticket[s_audio_head])) {
+                // wait only if the AI is about to run dry
+                if (audio_get_queued_buffers() > 1) {
+                    break;
+                }
+                Psyz_SpuRspWait(s_audio_ticket[s_audio_head]);
+            }
+            data_cache_hit_invalidate(s_audio_stage, 512 * 2 * sizeof(short));
+        }
+#endif
         short* buf = audio_write_begin();
         if (!buf) {
             break;
@@ -81,7 +128,12 @@ void N64_AudioPump(void) {
                 dst32[i] = 0;
             }
         } else {
+#if defined(FF7_SPU_RSP) && !defined(FF7_SPU_COMPARE)
+            s_audio_head = (s_audio_head + 1) % SPU_QUEUE_AHEAD;
+            s_audio_queued--;
+#else
             Psyz_SpuPullSamples(s_audio_stage, nframes);
+#endif
             if (mixer_ch_playing(0)) {
                 float vl = ((float)(_spu_RXX->rxx.cd_vol.left & 0x7FFF) / 32767.0f) * s_movie_cd_vol_l;
                 float vr = ((float)(_spu_RXX->rxx.cd_vol.right & 0x7FFF) / 32767.0f) * s_movie_cd_vol_r;
@@ -105,5 +157,14 @@ void N64_AudioPump(void) {
         }
         audio_write_end();
     }
+#if defined(FF7_SPU_RSP) && !defined(FF7_SPU_COMPARE)
+    // Mix ahead, counting what is staged as part of the AI queue so that the
+    // delay from register write to speaker stays what it was.
+    while (!s_audio_paused && s_audio_queued < SPU_QUEUE_AHEAD &&
+           audio_get_queued_buffers() + (int)s_audio_queued <
+               audio_get_num_buffers()) {
+        SpuQueueChunk(nframes);
+    }
+#endif
     s_audio_pumping = 0;
 }

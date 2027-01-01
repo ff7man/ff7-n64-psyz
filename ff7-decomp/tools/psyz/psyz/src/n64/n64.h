@@ -2,6 +2,13 @@
 #define PSYZ_N64_H
 
 void N64_AudioPump(void);
+
+#ifdef FF7_SPU_RSP
+void Psyz_SpuRspInit(void);
+unsigned Psyz_SpuRspQueue(short* out, int chunk);
+int Psyz_SpuRspReady(unsigned ticket);
+void Psyz_SpuRspWait(unsigned ticket);
+#endif
 void N64_CdInit(void);
 int N64_CdSetDisc(int disc);
 int N64_CdDisc(void);
