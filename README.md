@@ -6,7 +6,7 @@ and [libdragon](https://github.com/DragonMinded/libdragon) and the ai assisted d
 
 This is currently a work in progress. Contributions are welcome.
 
-If you aren't ok with AI development this project is not for you. 
+If you aren't ok with AI assisted development this project is not for you. 
 
 **No game data is included.** You need your own copies of the three discs.
 
