@@ -3043,6 +3043,10 @@ int Draw_PushPrim(u_long* words, int max_len) {
     return MC_Run(0, (const uint32_t*)words, 0, words, max_len, NULL, 0, 0, 0);
 }
 
+#ifdef FF7_PROFILE
+void N64_ProfFrame(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+#endif
+
 static void PresentFrame(void) {
     EnsureDisplay();
     MC_FrameEnd();
@@ -3073,6 +3077,9 @@ static void PresentFrame(void) {
         s_prev_presented_disp_y = s_disp_y;
         rdpq_detach_show();
         s_cur_fb = NULL;
+#ifdef FF7_PROFILE
+        N64_ProfFrame(s_prof_wait_us, s_prof_prim_us, s_prof_decode_us, s_prof_prims, s_prof_misses);
+#endif
         s_prof_prim_us = 0;
         s_prof_decode_us = 0;
         s_prof_wait_us = 0;
