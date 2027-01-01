@@ -1,0 +1,1084 @@
+// should be imported only by the BATTLE overlay, not BATINI or similar
+#include "battle.h"
+#include "../magic/magic.h"
+
+#define CMD_OPCODE_DELIM 0x1F
+#define HIT_OPCODE_DELIM 0x08
+#define BATTLE_EVENT_QUEUE_SIZE 128
+
+// Battle timers
+// The timer accumulators are fixed-point values: the low *_FRAC_BITS bits are a fraction
+// carried to the next update, the rest is whole ticks. Status timers count down one per
+// tick. The HP change uses the same split, giving whole HP.
+// See the Battle Mechanics FAQ for more details.
+#define BATTLE_TIMER_FRAC_BITS 13       // global and var timers: 8192 per tick
+#define BATTLE_CONST_TIMER_FRAC_BITS 12 // const timer: 4096 per tick
+#define BATTLE_HP_CHANGE_FRAC_BITS 15
+
+#define BATTLE_CONST_SPEED_NORMAL ((1 << BATTLE_CONST_TIMER_FRAC_BITS) / 60) // 1 tick per 60 updates
+
+#define BATTLE_TICKS(x) ((x) >> BATTLE_TIMER_FRAC_BITS)
+#define BATTLE_CONST_TICKS(x) ((x) >> BATTLE_CONST_TIMER_FRAC_BITS)
+#define BATTLE_HP_DELTA(x) ((x) >> BATTLE_HP_CHANGE_FRAC_BITS)
+#define BATTLE_TIMER_FRAC(x) ((x) & ((1 << BATTLE_TIMER_FRAC_BITS) - 1))
+#define BATTLE_CONST_FRAC(x) ((x) & ((1 << BATTLE_CONST_TIMER_FRAC_BITS) - 1))
+#define BATTLE_HP_FRAC(x) ((x) & ((1 << BATTLE_HP_CHANGE_FRAC_BITS) - 1))
+
+// Timer accumulators are double buffered: BattleAdvanceTimers adds into the current set
+// from the VSync interrupt, while BattleProcessTimers (BATTLE_Main) flips the index and
+// consumes the other set, so an interrupt arriving mid-consume never loses an update.
+// volatile: shared with the interrupt handler, so it must be re-read from memory.
+extern volatile s32 g_BattleTimerBufferIndex;
+
+// Added to on every VSync by BattleAdvanceTimers.
+// Var timers scale with the Battle Speed setting and Haste/Slow, const timers only
+// with Haste/Slow, and the global timer only counts down Stop.
+extern s32 g_BattleGlobalTimerAccum[2];
+extern s32 g_BattleVarTimerAccum[2][NUM_BATTLE_ACTOR];
+extern s32 g_BattleConstTimerAccum[2][NUM_BATTLE_ACTOR];
+
+// Fractions carried over between BattleProcessTimers calls
+extern s32 g_BattleVarTimerFrac[NUM_BATTLE_ACTOR];
+extern s32 g_BattleConstTimerFrac[NUM_BATTLE_ACTOR];
+extern s32 g_BattleHpChangeFrac[NUM_BATTLE_ACTOR];
+
+enum QueueMethod {
+    QUEUE_LOAD_IMAGE,
+    QUEUE_STORE_IMAGE,
+    QUEUE_MOVE_IMAGE,
+    QUEUE_CLEAR_IMAGE,
+};
+
+enum AccessWidthType { WIDTH_BIT, WIDTH_BYTE, WIDTH_HALF, WIDTH_WORD };
+
+typedef struct {
+    s8 actionId;
+    s8 unk1;
+    s8 unk2;
+    s8 unk3;
+    s8 unk4;
+    s8 unk5;
+    s16 unk6;
+    s16 unk8;
+    s16 targetIndex;
+} BattleActionQueueEntry; // size: 0xC (confirmed by D_80163A98 - g_BattleActionQueue == 0x40 * 0xC)
+
+typedef struct {
+    /* 0x00 */ s16 D_801620AC;
+    /* 0x02 */ s16 D_801620AE;
+    /* 0x04 */ s16 D_801620B0;
+    /* 0x06 */ s16 D_801620B2;
+    /* 0x08 */ s16 D_801620B4;
+    /* 0x0A */ s16 D_801620B6;
+    /* 0x0C */ s16 unkC;
+    /* 0x0E */ s16 unkE;
+    /* 0x10 */ s32 unk10;
+    /* 0x14 */ s32 unk14;
+    /* 0x18 */ u8 unk18;
+    /* 0x19 */ u8 unk19;
+    /* 0x1A */ u8 unk1A;
+    /* 0x1B */ u8 unk1B;
+    /* 0x1C */ s16 unk1C;
+    /* 0x1E */ s16 unk1E;
+} Unk801620AC; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 D_80162978;
+    /* 0x02 */ s16 D_8016297A;
+    /* 0x04 */ s16 D_8016297C;
+    /* 0x06 */ s16 D_8016297E;
+    /* 0x08 */ s16 D_80162980;
+    /* 0x0A */ s16 D_80162982;
+    /* 0x0C */ s16 unkC;
+    /* 0x0E */ s16 unkE;
+    /* 0x10 */ s16 unk10;
+    /* 0x12 */ s16 unk12;
+    /* 0x14 */ s16 unk14;
+    /* 0x16 */ s16 unk16;
+    /* 0x18 */ u8 unk18;
+    /* 0x19 */ u8 unk19;
+    /* 0x1A */ s16 unk1A;
+    /* 0x1C */ s16 unk1C;
+    /* 0x1E */ s16 unk1E;
+} Unk80162978; // size:0x20
+
+// One effect slot driven by BattleAnimationUpdate, allocated by
+// MagicAnimationRegister. Same 0x20 bytes as Unk80162978; only the fields
+// this pair of functions touches are named.
+typedef struct {
+    /* 0x00 */ s16 TargetCursor; // bit index into TargetMask; -1 retires the slot
+    /* 0x02 */ s16 FrameCounter; // counts up to FrameStep
+    /* 0x04 */ s16 TargetMask;
+    /* 0x06 */ s16 CallbackArg; // handed to Callback as its second argument
+    /* 0x08 */ s16 FrameStep;   // 0 fans out to every target in one frame
+    /* 0x0A */ s16 unkA;
+    /* 0x0C */ void (*Callback)(s32, s32);
+    /* 0x10 */ char pad10[0x10]; // untouched by this pair
+} MagicAnimationData;            // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 unk2;
+    /* 0x04 */ s16 repeatsLeft;
+    /* 0x06 */ s16 delayLeft;
+    /* 0x08 */ u8 unk8[0x18];
+} BattleRampRepeatSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 unk2;
+    /* 0x04 */ s16 framesLeft;
+    /* 0x06 */ s16 unk6;
+    /* 0x08 */ s16 unk8;
+    /* 0x0A */ s16 unkA;
+    /* 0x0C */ s16 unkC;
+    /* 0x0E */ s16 unkE;
+    /* 0x10 */ s32 unk10;
+    /* 0x14 */ s32 unk14;
+    /* 0x18 */ u8 unk18;
+    /* 0x19 */ u8 unk19;
+    /* 0x1A */ u8 unk1A[6];
+} BattleRampSpawnSlot; // size:0x20
+
+typedef struct {
+    u16 unk0;
+    s16 unk2;
+} Unk80162200;
+typedef union {
+    u8* ptr;
+    s32 value;
+    Unk80162200 unk;
+} Union80162200;
+
+typedef struct {
+    s16 a;
+    s16 b;
+} Pair16;
+
+typedef struct {
+    Pair16 a;
+    Pair16 b;
+} Pair16x2;
+
+typedef struct {
+    s16 D_801621F0;
+    s16 D_801621F2;
+    s16 D_801621F4;
+    s16 D_801621F6; // player idx? 0, 1 or 2. See func_800D0C80
+    s16 unk8;
+    s16 unkA;
+    s16 unkC;
+    s16 unkE;
+    Union80162200 unk10;
+    s32 unk14;
+    u8 unk18;
+    s8 unk19;
+    s16 unk1A;
+    void* unk1C;
+} Unk801621F0; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 frame;
+    /* 0x04 */ SVECTOR pos;
+    /* 0x0C */ u8 unkC[0x14];
+} BattleHitFlashSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 frame;
+    /* 0x04 */ SVECTOR pos;
+    /* 0x0C */ u8 unkC[0x10];
+    /* 0x1C */ void (*spawnCallback)(void);
+} BattleTrailSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 frame;
+    /* 0x04 */ SVECTOR pos;
+    /* 0x0C */ u8 unkC[0x14];
+} Unk800D6F78Slot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 palette;
+    /* 0x02 */ s16 frame;
+    /* 0x04 */ SVECTOR pos;
+    /* 0x0C */ s16 dirX;
+    /* 0x0E */ s16 dirY;
+    /* 0x10 */ u8 unk10[4];
+    /* 0x14 */ s16 perpX;
+    /* 0x16 */ s16 perpY;
+    /* 0x18 */ u8 unk18[8];
+} Unk800D6D8CSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 flags;
+    /* 0x02 */ s16 frame;
+    /* 0x04 */ SVECTOR pos;
+    /* 0x0C */ s8* script;
+    /* 0x10 */ s16 unk10;
+    /* 0x12 */ s16 scale;
+    /* 0x14 */ u8 unk14[4];
+    /* 0x18 */ s16 depthBias;
+    /* 0x1A */ u8 unk1A[6];
+} BattleKeyframeEffectSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 flags;
+    /* 0x02 */ s16 frame;
+    /* 0x04 */ SVECTOR pos;
+    /* 0x0C */ u8 unk0C[6];
+    /* 0x12 */ s16 scale;
+    /* 0x14 */ s16 offsetX;
+    /* 0x16 */ s16 offsetY;
+    /* 0x18 */ s16 depthBias;
+    /* 0x1A */ s16 clutBias;
+    /* 0x1C */ u8 unk1C[4];
+} BattleKeyframeParticleSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 frame;
+    /* 0x04 */ SVECTOR pos;
+    /* 0x0C */ s16 unkC;
+    /* 0x0E */ s16 scaleX;
+    /* 0x10 */ s16 scaleY;
+    /* 0x12 */ u8 unk12[0xE];
+} BattleSparkleSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 unk2;
+    /* 0x04 */ s16 unk4;
+    /* 0x06 */ s16 unk6;
+    /* 0x08 */ SVECTOR pos;
+    /* 0x10 */ u8 unk10[0x10];
+} BattleStreakSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 bounces;
+    /* 0x02 */ s16 unk2;
+    /* 0x04 */ s16 unk4;
+    /* 0x06 */ s16 actor;
+    /* 0x08 */ SVECTOR pos;
+    /* 0x10 */ SVECTOR velocity;
+    /* 0x18 */ s16 facing;
+    /* 0x1A */ u8 unk1A[6];
+} BattleBounceParticle; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 unk2;
+    /* 0x04 */ s16 framesLeft;
+    /* 0x06 */ s16 unk6;
+    /* 0x08 */ s16 actor;
+    /* 0x0A */ u8 unkA[0x16];
+} BattleDelaySlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 state;
+    /* 0x04 */ s16 framesLeft;
+    /* 0x06 */ u8 unk6[0x1A];
+} BattleFadeSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 state;
+    /* 0x04 */ s16 framesLeft;
+    /* 0x06 */ s16 unk6;
+    /* 0x08 */ s16 lowerY;
+    /* 0x0A */ s16 upperY;
+    /* 0x0C */ u8 unkC[0x14];
+} BattleBandsSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 scaleStep;
+    /* 0x04 */ s16 framesLeft;
+    /* 0x06 */ s16 actor;
+    /* 0x08 */ u8 unk8[0x18];
+} BattleModelScaleSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 state;
+    /* 0x04 */ s16 framesLeft;
+    /* 0x06 */ s16 unk6;
+    /* 0x08 */ s16 colorStep;
+    /* 0x0A */ u8 unkA[0x16];
+} BattleScreenFadeSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 hitFlashType;
+    /* 0x04 */ s16 unk4;
+    /* 0x06 */ u8 unk6[0x1A];
+} BattlePartEffectSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ u8 unk2[6];
+    /* 0x08 */ s16 actor;
+    /* 0x0A */ u8 unkA[0xA];
+    /* 0x14 */ s32 unk14;
+    /* 0x18 */ u8 unk18[8];
+} BattleFacingFlipSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 unk2;
+    /* 0x04 */ s16 framesLeft;
+    /* 0x06 */ s16 actor;
+    /* 0x08 */ u8 unk8[8];
+    /* 0x10 */ u8* script;
+    /* 0x14 */ s32 unk14;
+    /* 0x18 */ u8 scriptPos;
+    /* 0x19 */ u8 unk19[7];
+} BattleEffectScriptSlot; // size:0x20
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 state;
+    /* 0x04 */ s16 framesLeft;
+    /* 0x06 */ s16 screenX;
+    /* 0x08 */ s16 screenY;
+    /* 0x0A */ s16 baseY;
+    /* 0x0C */ s16 frame;
+    /* 0x0E */ s16 unkE;
+    /* 0x10 */ Union80162200 actor;
+    /* 0x14 */ s32 unk14;
+    /* 0x18 */ u8 unk18[8];
+} BattleDamagePopupSlot; // size:0x20
+
+typedef union {
+    BattleDamagePopupSlot damagePopup;
+    Unk801621F0 raw; // kept around for accesses that haven't been typed yet
+    BattleHitFlashSlot hitFlash;
+    BattleTrailSlot trail;
+    Unk800D6F78Slot unk800D6F78;
+    Unk800D6D8CSlot unk800D6D8C;
+    BattleKeyframeEffectSlot keyframeEffect;
+    BattleKeyframeParticleSlot keyframeParticle;
+    BattleSparkleSlot sparkle;
+    BattleStreakSlot streak;
+    BattleBounceParticle bounceParticle;
+    BattleDelaySlot delay;
+    BattleFadeSlot fade;
+    BattleBandsSlot bands;
+    BattleModelScaleSlot modelScale;
+    BattleScreenFadeSlot screenFade;
+    BattlePartEffectSlot partEffect;
+    BattleFacingFlipSlot facingFlip;
+    BattleEffectScriptSlot effectScript;
+} BattleDetachedSlot; // size:0x20
+
+typedef union {
+    Unk80162978 raw; // kept around for accesses that haven't been typed yet
+    MagicAnimationData magicAnimation;
+    BattleRampRepeatSlot rampRepeat;
+    BattleRampSpawnSlot rampSpawn;
+    BattleModelScaleSlot modelScale;
+} BattleEffectSlot; // size:0x20
+
+typedef struct {
+    s32 method; // enum QueueMethod
+    RECT* rect;
+    u_long* ptr;
+    s32 x;
+    s32 y;
+} Unk800F01DC; // size:0x14
+
+typedef struct {
+    /* 0x00 */ s32 unk0; // frame counter?
+    /* 0x04 */ s32* unk4[1];
+    /* 0x08 */ BattleModelSub unk8[1];
+    /* 0x3C */ s16 unk3C;
+    /* 0x3E */ u8 unk3E[1];
+    /* 0x3F */ u8 unk3F;
+} Unk800FA6D8;
+
+typedef struct {
+    short vx, vy, vz;
+} ShortVectorXYZ;
+
+typedef struct {
+    /* 0x00 */ s32 D_80151200;
+    /* 0x04 */ u16 values4[4];
+    /* 0x0C */ s16 D_8015120C;
+    /* 0x0E */ s16 camera[2][6]; // per camera: position x, y, z, then focus x, y, z
+    /* 0x26 */ u16 height;
+    /* 0x28 */ u16 unk28;
+    /* 0x2A */ u16 unk2A;
+    /* 0x2C */ s16 D_8015122C;
+    /* 0x2E */ s16 D_8015122E;
+    /* 0x30 */ u16 D_80151230;
+    /* 0x32 */ u8 D_80151232;
+    /* 0x33 */ u8 D_80151233;
+    /* 0x34 */ u8 D_80151234;
+    /* 0x35 */ u8 D_80151235;
+    /* 0x36 */ u8 D_80151236; // frames since the animation started
+    /* 0x37 */ u8 unk37;
+    /* 0x38 */ s16 D_80151238;
+    /* 0x3A */ s16 D_8015123A;
+    /* 0x3C */ s16 D_8015123C;
+    /* 0x3E */ s16 D_8015123E;
+    /* 0x40 */ BattleModelSub bone;
+} Unk80151200; // size:0x74
+
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s16 unk2;
+    /* 0x04 */ s16 unk4;
+    /* 0x06 */ s16 unk6;
+    /* 0x08 */ s16 unk8;
+    /* 0x0A */ s16 unkA[6];
+    /* 0x16 */ s16 unk16[6];
+    /* 0x22 */ u8 pad22[8];
+    /* 0x2A */ s16 unk2A;
+    /* 0x2C */ s16 unk2C;
+    /* 0x2E */ u8 unk2E;
+    /* 0x2F */ u8 unk2F;
+} Unk80151360; // size:0x30
+
+// Confirmed live via PCSX-Redux (exec breakpoint on func_800A4350, one command
+// at a time, plus direct cmdIndex injection for the remaining gaps). "All"-
+// linked materia (Steal-All, Sense-All, etc) reuse their base command's
+// cmdIndex -- targetMask changes, not cmdIndex. 0x0E-0x10 and past 0x1B are
+// unused/no-op (injected directly, no visible effect and not reachable via
+// any known menu path). 0x11 forces a melee attack ignoring weapon range
+// (injected on Barret with a long-range weapon -- he closed to melee instead
+// of shooting), not reachable via any menu path either -- possibly an
+// internal command for a status-forced attack (Berserk?), unconfirmed.
+typedef enum {
+    CMD_ATTACK = 0x01,
+    CMD_MAGIC = 0x02,
+    CMD_SUMMON = 0x03,
+    CMD_ITEM = 0x04,
+    CMD_STEAL = 0x05,
+    CMD_SENSE = 0x06,
+    CMD_COIN = 0x07,
+    CMD_THROW = 0x08,
+    CMD_MORPH = 0x09,
+    CMD_DEATHBLOW = 0x0A,
+    CMD_MANIPULATE = 0x0B,
+    CMD_MIME = 0x0C,
+    CMD_ENEMY_SKILL = 0x0D,
+    CMD_MELEE_ATTACK = 0x11, // ignores weapon range; not player-menu-reachable?
+    CMD_CHANGE = 0x12,
+    CMD_DEFEND = 0x13,
+    CMD_LIMIT = 0x14, // priority-5 special case in func_800A4350
+    CMD_W_MAGIC = 0x15,
+    CMD_W_SUMMON = 0x16,
+    CMD_W_ITEM = 0x17,
+    CMD_SLASH_ALL = 0x18, // materia-granted Attack-command replacement
+    CMD_2X_CUT = 0x19,    // materia-granted Attack-command replacement
+    CMD_FLASH = 0x1A,     // materia-granted Attack-command replacement
+    CMD_4X_CUT = 0x1B,    // materia-granted Attack-command replacement
+    CMD_ENEMY_ATTACK = 0x20,
+    CMD_NONE = 0xFF, // queued for an enemy turn; its real command is chosen later
+} BattleCommand;
+
+// Queued-action entry, matches
+// https://wiki.ffrtt.ru/index.php/FF7/Battle/Battle_Mechanics action-queue
+// layout exactly (priority/queue-pos/actorId/cmdIndex/attackIndex/targetMask).
+// D_800F3958 is a 16-entry ring buffer of these (D_800F39D8 read idx,
+// D_800F39DC write idx); the wiki describes up to 64 queued actions, so this
+// may be a smaller staging ring rather than the full logical queue --
+// unconfirmed. Drain chain: func_800A3ED0 drains this ring into a 64-slot
+// priority table (BattleCopyBattleActionToBattleQueue), which BattleBattleActionQueueExecute drains in priority
+// order into BattleCmdScriptDispatch, which runs the command as a byte-coded sequence
+// of opcodes (g_BattleCmdOpcodeOffs/g_BattleCmdOpcodeStream/g_BattleCmdOpcodeJmpTbl), not a single switch on
+// cmdIndex. Full writeup: ff7-re/reference/BATTLE_COMMAND_QUEUE.md
+typedef struct {
+    /* 0x0 */ u8 priority; // 0=limits/counters, 6=player spells (see func_800A4350)
+    /* 0x1 */ u8 queuePos; // position within priority band; not set by func_800A4350
+    /* 0x2 */ u8 actorId;
+    /* 0x3 */ s8 cmdIndex;     // BattleCommand, stored raw (not the enum type --
+                               // keeps this struct's confirmed 0x8-byte layout)
+    /* 0x4 */ s16 attackIndex; // command-dependent: spell id for CMD_MAGIC,
+                               // damage dealt for CMD_COIN, skill id for
+                               // CMD_ENEMY_SKILL, etc -- not a uniform lookup
+    /* 0x6 */ u16 targetMask;
+} QueuedAction; // size:0x8
+
+extern s32 D_800E7A38;
+extern u8 D_800E7A48[0x10];
+extern u8 D_800E7A58[];
+// Cait Sith's "Slots" limit: 7 three-symbol combos (one row per combo)
+// checked in order against the 3 landed reel symbols (g_BattleData.caitSithRolls) -- see
+// BattleResolveCaitSithSlotsResult in battle.c
+extern u8 D_800E7BA4[7][3];
+extern void (*g_BattleDmgFormulaJmpTbl[])(void); // per-action epilogue hook
+extern Yamada D_800E8050[];
+extern VECTOR D_800E7D10;
+extern VECTOR D_800E7D20;
+extern Yamada D_800E8068[];
+extern u8 D_800EA19C[][4];
+extern s32 D_800EA258;
+extern s32 D_800EA25C;
+extern s32 D_800EA260;
+extern s16 D_800EA4F4[12];
+extern s32 D_800EA50C[];
+extern short D_800EEB28[9][8];
+extern Unk800F01DC* D_800F01DC;
+extern s32 D_800F01E0;
+extern s32 D_800F01E4;
+extern BattleSpriteDesc D_800F01E8;
+extern MATRIX D_800F01F8;
+extern MATRIX g_BattleBillboardMatrix;
+extern s8* D_800F0C44[];
+extern SpriteAnim* D_800F0B14[8];
+extern s8* D_800F0F98[72];
+extern MATRIX D_800F10B8;
+extern s32 D_800F10DC;
+extern s32 D_800F14E0[];
+extern s32 D_800F15AC[];
+extern ModelRenderDesc D_800F1698;
+extern ModelRenderDesc D_800F1904;
+extern SVECTOR D_800F1914;
+extern SVECTOR D_800F191C;
+extern SVECTOR D_800F1924;
+extern SVECTOR D_800F192C;
+extern MATRIX D_800F1934;
+extern SVECTOR D_800F1954;
+extern MATRIX D_800F195C;
+extern ModelRenderDesc D_800F197C;
+extern MATRIX D_800F16A8;
+extern SpriteRenderDesc D_800F1714;
+extern s16 D_800F1720[6];
+extern MATRIX* D_800F16C8;
+extern MATRIX D_800F16CC;
+extern MATRIX* D_800F16EC;
+extern MATRIX D_800F16F0;
+extern MATRIX* D_800F1710;
+extern u16 D_800F198C; // btlmenu_limitReadyMask
+extern s32 D_800F199C;
+extern u8 D_800F19A4;
+extern u8 g_EncounterBannerActive;
+extern u16 g_EncounterBannerStringId;
+typedef struct {
+    /* 0x00 */ s16 x;
+    /* 0x02 */ s16 y;
+    /* 0x04 */ s16 w;
+    /* 0x06 */ s16 h;
+    /* 0x08 */ s16 halfW;
+    /* 0x0A */ s16 halfH;
+    /* 0x0C */ s16 unkC;
+    /* 0x0E */ s16 unkE;
+    /* 0x10 */ s16 rectCount;
+    /* 0x12 */ s16 rects[16][4];
+    /* 0x92 */ u8 unk92[2];
+    /* 0x94 */ s16* icons; // an icon count, then the icon records
+} BattleMenuFrame;         /* size: 0x98 */
+extern BattleMenuFrame D_800F1E54[];
+extern s16 D_800F1EF0;
+extern s16 D_800F1F02;
+extern void (*D_800F2F8C[32])(void);
+extern s32 D_800F311C;
+extern s16 D_800F3122; // part of a struct?
+extern u16 D_800F3124[5];
+extern s32 D_800F3138;
+extern s32 D_800F313C;
+extern s32 D_800F3140;
+extern u8 D_800F3184[];
+extern s16 g_AtbBarPulseColor;
+extern s16 g_AtbBarPulseValue;
+extern s16 g_ActiveCharsHPMPInited;
+extern u8 D_800F332C[3][0x10];
+extern s16 D_800F338C[];
+extern u8 D_800F33A0[7];
+extern u8 D_800F33AA;
+extern u8 D_800F33B0[][0x10];
+extern s8 D_800F3468;
+extern u8 D_800F381C[];
+extern u8 D_800F3828[];
+extern unsigned char D_800F384A[];
+extern s32 g_BattleCmdOpcodeOffs[];
+extern u8 D_800F38A0;
+extern u8 D_800F38A1;
+extern s16 D_800F38A2;
+extern s32 D_800F4300; // write cursor into the shared script buffer
+extern s32 D_800F4304; // slot cursor, wraps at 0x40
+extern u8 D_800F7ED4;
+extern u8 D_800F38A7;
+extern u8 D_800F389C;
+extern s16 D_800F389E;
+extern s16 D_800F3896; // btlmenu_activeWindowId
+extern s32 g_BattleActionQueueIndex;
+extern s32 g_BattleActionQueueTargIndex;
+extern s32 D_800F394C;
+extern s32 D_800F3950;
+extern s32 D_800F3954;
+extern QueuedAction D_800F3958[16];
+extern s32 D_800F39D8; // read index into D_800F3958
+extern s32 D_800F39DC; // write index into D_800F3958
+extern s32 D_800F39E0;
+extern s32 D_800F39E4;
+extern volatile s32 D_800F39EC;            // polled by a tight wait loop
+extern ActiveCharCommandMenu D_800F39F0[]; // first command of each party member
+extern ActiveCharCommandMenu D_800F3A04[]; // the same, as the Attack command
+extern s32 D_800F3A1C;                     // write index into D_800F3A20
+extern s16 D_800F3A20[16];                 // ring buffer, see BattleReqReturnReservedItems
+extern s8 D_800F3A80[];
+extern u16 D_800F4280[];
+
+typedef struct {
+    u8 unitId;
+    s8 callbackId;
+    s16 param;
+} BattleCallbackEvent;
+extern BattleCallbackEvent g_BattleCallbackEvent[][128];
+extern void (**D_800E7B1C[])(s32 unitId, s32 param);
+
+extern u8 g_BattleHitFormulaOpcodeStream[];
+extern s32 g_BattlePartyEventReadIdx[];
+extern s32 g_BattlePartyEventWriteIdx[];
+extern s32 g_BattleHitFormulaOffs[];
+extern s32 D_800F4920;
+extern u16 D_800F4938[];
+extern s8 D_800F494C[];
+extern u16 D_800F4958;
+extern s32 g_BattleScriptActionPriority;
+extern s32 D_800F4ACC;
+extern s16 D_800F4AD0;
+extern s32 D_800F4AD4;
+extern s32 D_800F4AD8;
+extern DR_MODE* D_800F4AF4;
+extern DR_MODE* D_800F4AF8;
+extern RECT D_800F4B1C;
+extern RECT g_BattleModelClutRect;
+extern RECT D_800F4B2C[];
+extern RECT D_800F4B6C[];
+extern Unk800F01DC D_800F4BAC[];
+extern u8 D_800F514C[];
+extern u8 D_800F5760;
+extern u8 D_800F5764;
+extern u8 D_800F5774;
+extern s32 D_800F57CC; // btlmenu_cursorMemory
+extern EffectModel* D_800F57D0;
+extern u8 D_800F57D4;
+extern u16 D_800F7DE2[]; // All Lucky 7s trigger count
+extern u8 D_800F7DE4;
+typedef struct {
+    s16 modelIndex;
+    ShortVectorXYZ position;
+    s32 flags;
+} BattleEnemyModelMapping;
+
+typedef struct {
+    u8 count;
+    s32 modelIds[3];
+    u8 enemyCount;
+    BattleEnemyModelMapping enemies[6];
+} BattleEnemyModelFiles;
+
+typedef struct {
+    s16 file;
+    s16 actor;
+} BattlePlayerModelFile;
+
+extern BattleEnemyModelFiles D_800F7DF4;
+typedef struct {
+    /* 0x00 */ s16 D_800F7ED8;
+    /* 0x02 */ s16 D_800F7EDA;
+    /* 0x04 */ s16 unk4;
+    /* 0x06 */ s16 unk6[3];
+    /* 0x0C */ s16 unkC[3];
+    /* 0x12 */ u8 unk12[6];
+    /* 0x18 */ u8 unk18;
+    /* 0x19 */ u8 unk19[0xF];
+} Unk800F7ED8; // size:0x28
+
+extern Unk800F7ED8 g_BattleCameraSlots[];
+extern BattleModelSub D_800F8158[];
+extern s16 g_BattleCameraCursor;
+extern s16 D_800F836C;
+extern s16 D_800F8370;
+enum BattleEffectModelState {
+    EFFECT_MODEL_STARTING = 0,
+    EFFECT_MODEL_RUNNING = 1,
+    EFFECT_MODEL_ENDING = 0xFF,
+};
+extern u8 g_BattleEffectModelState;
+extern u8 g_BattleModelFadeFrames;
+extern u8 D_800F837C;
+extern u8 D_800F8380;
+extern u8* D_800F8384[7];
+extern s8 D_800F83AB[];
+extern u8 D_800F83A4[]; // shared battle-script variable bank (BattleOpcodeValOffs)
+extern u8 D_800F83A6;
+extern s8 D_800F8CF0;
+extern u32 D_800F8CF4[][0x18];
+extern u32 D_800F9F28[]; // size is either 4 or 5
+extern u8 D_800F9F34;
+typedef struct {
+    /* 0x0 */ s16 targetId;
+    /* 0x2 */ s16 damage;
+    /* 0x4 */ s16 damageFlags;
+    /* 0x6 */ u16 currentHp;
+    /* 0x8 */ u16 currentMp;
+    /* 0xA */ s16 impactSfxId;
+    /* 0xC */ s16 impactEffectId;
+} BattleImpactData; // size:0xE
+
+extern BattleImpactData D_800F9F3C[];
+extern u8 D_800F99E8;
+extern s32 D_800F99E4;
+extern u8 D_800F9D94;
+extern u8 D_800F9D98;
+extern u8 D_800F9D9C;
+extern u16 D_800F9DA4;
+typedef struct {
+    /* 0x0 */ s16 unk0;
+    /* 0x2 */ s16 unk2;
+    /* 0x4 */ u8 unk4;
+    /* 0x5 */ u8 unk5;
+} Unk800F9DA8; // size:0x6
+
+extern Unk800F9DA8 D_800F9DA8[0x40];
+extern BattleWorldView g_BattleWorldView;
+extern s16 D_800FA69C;
+extern u8 D_800FA6A0;
+extern u16 D_800FA6B8;
+extern u8 D_800FA6D0;
+extern u8 D_800FA6D4;
+extern Unk800FA6D8 D_800FA6D8[];
+extern MATRIX D_800FA958;
+extern void (*g_BattleCameraCallbacks[16])(void);
+extern s32 D_800FA9B8;
+extern s16 g_BattleCameraCount;
+extern BattlePlayerModelFile D_800FA9C4[3];
+extern u8 D_801031F4[12];
+extern u8 D_80151688[12];
+extern u8 g_BattleSavedSpecialFlags[10];
+extern s32 D_801516A4[10];
+extern s32 D_801516CC[10];
+extern s32 D_8015174C[10];
+extern s32 D_8015178C[10];
+extern s32 D_801517C8[10];
+// One camera track per category: the current point, then the script cursor.
+// `pos` of D_80151844 is g_BattleQueue1CamReadCursor in the symbol list, and
+// `pos` of D_801518A4 is g_BattleQueue1CamWriteCursor.
+typedef struct {
+    /* 0x0 */ SVECTOR point;
+    /* 0x8 */ u16 pos;
+    /* 0xA */ u16 unkA;
+    /* 0xC */ u8 unkC;
+    /* 0xD */ u8 unkD;
+} BattleQueue1CamTrack; // size:0xE
+
+extern BattleQueue1CamTrack D_80151844[4]; // camera position, read cursor per category
+extern s32 D_8015187C[10];
+extern BattleQueue1CamTrack D_801518A4[4]; // camera target, write cursor per category
+// queued-action-ish record, allocated by BattleQueue2GetPtr (unk3 set to -1,
+// marking it unassigned) and searched by func_800A34CC. Traced through
+// BattleCreateImpactData's callers (func_800AB830/BattleMainDmgCalculation):
+// unk0 is very likely an actorId (0-2) -- its source value independently
+// indexes D_800F83E0 with the same 0x68 stride confirmed elsewhere, in both
+// callers. unk1 is a second actor-related value (not always equal to unk0).
+// unk3 becomes a real D_800F9F3C slot index (0-0x7F) once BattleAllocImpactData
+// activates the record. unk4's bit 0x4 is checked by func_800A34CC.
+typedef struct {
+    /* 0x0 */ s8 targetId;
+    /* 0x1 */ s8 attackerId;
+    /* 0x2 */ s8 hurtAnimScript;
+    /* 0x3 */ s8 extraDataIndex;
+    /* 0x4 */ u16 flags;
+    /* 0x6 */ u16 pad6;
+    /* 0x8 */ u32 targetStatus;
+} BattleQueueTargetEntry; // size:0xC
+
+extern BattleQueueTargetEntry g_BattleQueueTargets[0x80];
+extern u8 D_800FAFDC;
+extern s16 g_BattleEffectModelStartRotY;
+extern s16 D_800FAFD4;
+extern s32 D_800FAFEC;
+extern s32 D_800FAFF0;
+extern DB g_db[2];
+extern u8 D_801031E0;
+extern s32 D_801031E4;
+extern SVECTOR g_BattleCameraTarget;
+extern u8 D_801031F0;
+extern u8 D_80103200[];
+extern u8 D_80130200[];
+
+typedef struct {
+    s16 parent;
+    u16 z;
+    s32 modelOffset;
+} BattleModelBoneEntry;
+
+extern Unk80151200 D_80151200[NUM_BATTLE_ACTOR];
+extern Unk80151360 D_80151360;
+extern u16 D_80151694;
+extern s16 g_BattleEffectCursor;
+extern u16 D_801516A0;
+extern u8 D_801516F4;
+extern u16 D_801516F8;
+// per-on-screen-model position cache (10 slots). func_800B91CC writes a
+// fresh (x, y) into the staging pair each update; func_800B950C promotes it
+// into the committed (prevX, prevY) pair. Two decoupled consumers then read
+// the COMMITTED pair on their own schedule: func_800BBA84/func_800C2FD4
+// derive a positional-audio parameter from prevX (feeds a sound-queue call
+// via AkaoExec), and func_800DBC18 folds prevY (low bit masked) into
+// limit-gauge draw positioning. func_800C2864 reads the staging pair
+// directly (with small centering offsets) for an on-screen draw call.
+typedef struct {
+    /* 0x0 */ s16 prevX;
+    /* 0x2 */ s16 prevY;
+    /* 0x4 */ u16 x;
+    /* 0x6 */ s16 y;
+} ModelScreenPos; // size:0x8
+
+extern s16 D_800F3110;
+extern u8 D_800F3150; // btlmenu_prevLimitReadyMask
+extern u8 D_800F3163[];
+extern ModelScreenPos g_modelScreenPos[10];
+extern u8 D_801517BC;
+extern u8 D_801517C4;
+extern SVECTOR g_BattleCameraPos;
+extern s32 D_80158D08;
+extern u_long D_80158D0C[];
+extern u8 D_801518DC;
+extern s32 D_800F9780[];
+extern s16 D_80153BCE; // g_BattleModels[EFFECT_MODEL_SLOT].clutOffset under its own symbol
+extern u8 D_80153BDD;
+extern u32 D_80151840;
+extern u8 D_801590CC;
+extern s16 g_BattleMovementCursor;
+extern s16 g_BattleDetachedCursor;
+extern u8 D_801590D8;
+extern u8 D_801590DC;
+extern u8 D_801590E0;
+extern void (*g_BattleEffectCallbacks[100])(void);
+extern s16 g_BattleEffectCount;
+extern s16 D_80162084;
+extern s8 D_80162094;
+extern u8 g_BattleEffectModelNotSummon;
+extern u8 D_801620A0;
+extern u8 D_801620A4;
+extern Unk801620AC g_BattleMovementSlots[10];
+extern BattleDetachedSlot g_BattleDetachedSlots[60];
+extern u8 D_80162974;
+extern BattleEffectSlot g_BattleEffectSlots[100];
+extern u8 D_801635F8;
+extern u8 D_801635FC;
+extern u8 D_80163600;
+extern u8 D_80163604;
+extern s16 D_80163608;
+extern u8 D_80163784[3];
+extern s8 D_80163787; // suspicious, very likely part of a struct
+extern u8 D_8016378C[];
+extern BattleActionQueueEntry g_BattleActionQueue[0x40];
+extern s8 D_80163A98;
+extern u8 D_80163B38;
+extern u8 D_80163B3C; // camera placement index
+extern s16 D_80163B44[];
+extern u8 D_80163B70[];
+extern void (*g_BattleMovementCallbacks[10])(void);
+extern s16 g_BattleMovementCount;
+extern u16 D_80163B80;
+extern void (*g_BattleDetachedCallbacks[60])(void);
+extern void* D_80163C74;
+extern s16 g_BattleDetachedCount;
+extern u8 D_80163C7C;
+extern ShortVectorXYZ g_BattleEffectModelStartPos;
+extern ShortVectorXYZ D_80163C80[];
+typedef struct {
+    /* 0x00 */ u8 D_80163CC0;
+    /* 0x01 */ u8 unk1;
+    /* 0x02 */ u16 D_80163CC2;
+    /* 0x04 */ u32 D_80163CC4;
+} Unk80163CC0; // size:0x08
+
+extern Unk80163CC0 D_80163CC0[];
+extern s8 D_80166F58;
+extern u16 g_BattleScreenFadeB;
+extern u16 g_BattleScreenFadeG;
+extern s8 D_80166F64;
+extern u8 D_80166F68;
+extern u16 g_BattleScreenFadeR;
+
+void func_800A4350(s16, s16, s16, u16);
+s32 func_800A8E84(s32 phase);
+void func_800AA950(BattleQueueTargetEntry*);
+void BattleResolveAffinityPreDamage(void);
+void BattleResolveAffinityPostDamage(void);
+static void BattleLearnEnemySkill(void);
+void BattleCreateImpactData(BattleQueueTargetEntry*, s16, u16, s16, s16);
+void func_800AC6B4(s32);
+void BattleCalcTargStats(s32);
+void func_800ACA24(void);
+s32 func_800ACD88(s32);
+s32 func_800ACE88(void);
+static s32 BattleIsDamageNullified(s32);
+static void BattleQueueUnassignedResultDisplay(BattleQueueTargetEntry*);
+void BattleApplyDamageAndChargeLimitGauge(void);
+void func_800AD324(s32, s32, s32, s32);
+static void BattleApplyDefaultAbsorbEffect(void);
+void BattleDmgFormulaRun(void);
+void BattleCalcAffinityFlags(void);
+s32 BattleGetStatusProtectionMask(s32, s32, s32);
+void func_800AF9C8(void);
+s32 BattleCalcDefPercent(s32);
+void func_800B0C14(void);
+static void func_800B0DF8(void);
+static s32 BattleApplyFuryHitChanceReduction(s32);
+static s32 BattleGetRnd164(void);
+s32 BattleOpcodeGetRndBit(u16);
+void BattlePlayerModelsUpdateBonesPos(void);
+s32 BattleLoadEnemyModel(s32);
+void BattleLoadEnemyTexture(s32);
+void BattleInitModelsAnimAndColor(s32 first, s32 end);
+void BattleCdromReadChain(void);
+static s32 BattleApplyStatMult(s32 arg0, s32 value, s32 statIndex);
+// definition takes 3 args (a2 -> D_800F4ACC), but existing callers only pass 2
+void BattleInitScriptContext(/*s32, s32, s32*/);
+s16 func_800B888C(s32);
+void func_800B8438(void);
+void func_800B8A34(s32, s32);
+static void func_800BA40C();
+static void func_800BB030(s16 arg0);
+void func_800BB2A8(u8);
+void func_800BB9B8(s32);
+void func_800BBA84(u16 arg0, s32 arg1, s32 arg2);
+static void func_800C1908(u8 arg0);
+void BattleSelectPlayerModelFiles(void);
+void AkaoDispatchCommand(void*);
+void BattleLoadOverlaySector(s32 loc, s32 len);
+void func_800D0C80(u8 arg0);
+void BattleEffectSingleDustCloud();
+void BattleSetVsyncMode(s8);
+int BattleFlipDoubleBuffer(void);
+void BattleLookAt(MATRIX*, SVECTOR*, SVECTOR*, VECTOR*);
+void func_800D91DC(s32 w, s32 h, s32 z, u8 r, u8 g, u8 b);
+void BattleMenuWidgetOpen(s16, s16, s16);
+void func_800DCFD4(u_long*);
+s32 func_800DDFEC(void);
+void BattleMenuInit(void);
+void BattleMenuUpdateSelectorIconsAlt(void);
+void func_800E6B94(void);
+void BattleEnqueueLoadImage(RECT* rect, u_long* ptr);
+void BattleReqReturnReservedItems(s16 arg0);
+void BattleQueueEvent(s32 arg0, s32 arg1, s32 arg2, s32 arg3);
+void BattleInvalidateQueuedMessages(s32 arg0, s32 arg1);
+void func_800A32C0(s32 arg0);
+void BattleAddBattleActionToBattleQueue(s32 unitId, s32 prio, s32 type, s32 index, s32 target);
+s32 BattleGetBerserkToadAttackTypeId(s32 arg0);
+void BattleRunUnitScript(s32 actorId, s32 scriptType, s32 priority);
+s32 BattleGetAttackIdInSceneByAttackId(s32 arg0);
+void BattleCmdScriptDispatch(BattleActionEntry*);
+
+// func_800A6278 does not match if this is forward declared because the types do not agree
+// but the modern build fails if it is not declared
+#ifdef PLATFORM_PSYZ
+static void BattleQueueOpcodeAction(s16 unitId, s16 actionType, s16 attackIndex);
+#endif
+
+/* battle menu widget block (one per widget id, 0x240 apart) -- partial */
+typedef struct {
+    /* 0x0 */ u16 unk0;
+    /* 0x2 */ s16 scroll;
+    /* 0x4 */ u8 unk4[2];
+    /* 0x6 */ u16 unk6;
+    /* 0x8 */ u16 unk8;
+    /* 0xA */ u8 unkA;
+    /* 0xB */ s8 cursorRow;
+    /* 0xC */ u8 unkC;
+    /* 0xD */ u8 unkD;
+    /* 0xE */ u8 unkE;
+    /* 0xF */ u8 unkF;
+    /* 0x10 */ u8 unk10;
+    /* 0x11 */ u8 unk11;
+} BattleMenuWidget; /* size: 0x12 */
+
+/* The 0x240-byte battle menu record, one per widget id. The widget fields
+   above are reached at +0x12; PSYQ bases them on that folded address, so they
+   are cast from here rather than declared at the record start. */
+typedef struct {
+    /* 0x00 */ MenuTable table00;
+    /* 0x12 */ BattleMenuWidget widget;
+    /* 0x24 */ MenuTable table24;
+    /* 0x36 */ MenuTable table36;
+    /* 0x48 */ MenuTable table48;
+    /* 0x5A */ MenuTable table5A;
+    /* 0x6C */ MenuTable table6C;
+    /* 0x7E */ MenuTable table7E;
+    /* 0x90 */ MenuTable table90;
+    /* 0xA2 */ u8 unkA2[0x18C];
+    /* 0x22E */ MenuTable table22E;
+} BattleMenuSlot; /* size: 0x240 */
+
+/* State of the battle-script VM interpreted by BattleOpcodeCycle. Operands are
+   fetched from the script buffer D_800F4AC0 at `pc` and evaluated on `stack`,
+   which grows downwards: a push predecrements `sp` before storing, a pop reads
+   at `sp` then postincrements it. Instructions address two operand slots by
+   index, hence the [2] arrays. */
+typedef struct {
+    /* 0x00 */ s32 unk0;
+    /* 0x04 */ s32 pc;
+    /* 0x08 */ s32 sp;
+    /* 0x0C */ s32 opcode;
+    /* 0x10 */ s32 unk10;
+    /* 0x14 */ s32 unk14;
+    /* 0x18 */ s32 unk18[2];
+    /* 0x20 */ s32 unk20[2];
+    /* 0x28 */ u16 unk28[2];
+    /* 0x2C */ s32 var[2][10];
+    /* variable length: indexed by `sp`, extent unconfirmed */
+    /* 0x7C */ u8 stack[1];
+} BattleScriptVm;
+
+// Used for selecting an action with auto-battle units
+typedef struct {
+    /* 0x0 */ s32 cmdIndex;
+    /* 0x4 */ s32 attackIndex;
+} BattleAutoAction; // size:0x8
+
+extern u8* D_800F4AC0;
+extern BattleScriptVm* D_800F4AC4;
+
+s32 BattleOpcodeLoadVal(s32);
+
+void func_800A4E40(void);
+void BattleMenuCommitWItemPair(void);
+void func_800E08C4(s16 id);
+void func_800E0BE0(s16 id);
+void func_800E7170(void);
+extern void BattleFixedPointRampSpawnChildEffectsWithFade(void);
+extern void (*D_800F300C[])();
+extern s16 D_800F310E;
+extern s16 D_800F3120;
+extern u16 D_800F314E;
+extern u16 D_800F3894;
+extern u8 D_800F389D;
+extern u8 D_800F38A4;
+extern u8 D_800F38A5;
+extern u8 D_800F38A6;
+extern u8 D_800F38A9;
+extern u8 D_800F514D;
+extern u8 D_800F515F;
+extern u8 D_800F5161;
+extern u8 D_800F5166;
+extern u8 D_800F5167;
+extern u8 D_800F5168;
+extern u8 D_800F55D8[];
+extern u8 D_800F5628;
+extern u16 D_800F562C;
+extern u8 D_800F5630;
+extern u16 D_800F5634;
+extern u8 D_800F5638;
+extern u8 D_800F563C;
+extern u16 D_800F7DE0[];
+extern BattleMenuSlot D_800F90B4[];
+extern MenuTable D_800F9144;
+extern u8 D_800F977C;
+extern u8 D_80151698;
+extern u8 D_80166F74;
+extern u8 D_80166F75;
+extern BattleItemEntry D_801671B8[];
+
+ActiveCharacterData* SysGetPartyPlayerStructureAddressByPartyId(s32 partyId);
+extern u8 D_80163F34[NUM_PARTY][0x100C];
+void func_8001C3CC(void* dst, const void* src, u32 size);

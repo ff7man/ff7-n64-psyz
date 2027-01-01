@@ -1,0 +1,30 @@
+# Never commit game data: ROMs, disc images, extracted files, saves
+*.z64
+*.dat
+*.img
+*.bin
+*.cue
+*.iso
+*.sav
+*.eep
+*.sra
+*.fla
+bu00/
+bu10/
+/discs/
+/disc_work/
+/dat_root/
+/dfs_root/
+/ff7-decomp/disks/
+/ff7-decomp/asm/
+# Build outputs and local tools
+/build*/
+*.elf
+*.o
+*.a
+/fix_scratchpad
+/str_host
+/n64_inst/
+/libdragon/
+__pycache__/
+.DS_Store

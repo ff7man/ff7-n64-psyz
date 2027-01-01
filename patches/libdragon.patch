@@ -1,0 +1,102 @@
+diff --git a/include/rspq_constants.h b/include/rspq_constants.h
+index b8231cd..5dc8042 100644
+--- a/include/rspq_constants.h
++++ b/include/rspq_constants.h
+@@ -7,11 +7,11 @@
+ #ifndef __RSPQ_INTERNAL
+ #define __RSPQ_INTERNAL
+ 
+-#define RSPQ_DEBUG                     1       ///< Enable RSPQ debug mode
++#define RSPQ_DEBUG                     0       ///< Enable RSPQ debug mode
+ #define RSPQ_PROFILE                   0       ///< Enable RSPQ profiling
+ 
+-#define RSPQ_DRAM_LOWPRI_BUFFER_SIZE   0x200   ///< Size of each RSPQ RDRAM buffer for lowpri queue (in 32-bit words)
+-#define RSPQ_DRAM_HIGHPRI_BUFFER_SIZE  0x200   ///< Size of each RSPQ RDRAM buffer for highpri queue (in 32-bit words)
++#define RSPQ_DRAM_LOWPRI_BUFFER_SIZE   0x2000  ///< Size of each RSPQ RDRAM buffer for lowpri queue (in 32-bit words)
++#define RSPQ_DRAM_HIGHPRI_BUFFER_SIZE  0x400   ///< Size of each RSPQ RDRAM buffer for highpri queue (in 32-bit words)
+ 
+ #define RSPQ_DMEM_BUFFER_SIZE          0x100   ///< Size of the RSPQ DMEM buffer (in bytes)
+ 
+diff --git a/src/video/h264.c b/src/video/h264.c
+index 1ef3031..fc885e0 100644
+--- a/src/video/h264.c
++++ b/src/video/h264.c
+@@ -230,6 +230,7 @@ static yuv_colorspace_t get_colorspace(h264_t *player) {
+ static void h264_rewind(video_t *v) {
+     h264_t *player = (h264_t*)v;
+ 
++    rsph264_sync();
+     release_current_picture(player);
+     lseek(player->fd, 0, SEEK_SET);
+     player->idx = 0;
+@@ -296,6 +297,7 @@ static video_t* h264_open(const char *fn, const video_parms_t *parms) {
+ 
+ static void h264_close(video_t *v) {
+     h264_t *player = (h264_t*)v;
++    rsph264_sync();
+     if (player->fd >= 0) {
+         close(player->fd);
+         player->fd = -1;
+diff --git a/src/video/h264_decoder.h b/src/video/h264_decoder.h
+index a8d48ca..f942cf8 100644
+--- a/src/video/h264_decoder.h
++++ b/src/video/h264_decoder.h
+@@ -24,7 +24,7 @@
+ // syncpoints for this.
+ // One macroblock takes about 1.5KB of memory, so 128 macroblocks is
+ // about 192KB of RAM.
+-#define NUM_PARALLEL_MACROBLOCKS 128
++#define NUM_PARALLEL_MACROBLOCKS 32
+ 
+ #include "profile.h"
+ #include "h264_decoder/h264bsd_decoder.h"
+diff --git a/src/video/h264_decoder/h264bsd_slice_data.c b/src/video/h264_decoder/h264bsd_slice_data.c
+index 84324e3..66ac887 100644
+--- a/src/video/h264_decoder/h264bsd_slice_data.c
++++ b/src/video/h264_decoder/h264bsd_slice_data.c
+@@ -39,6 +39,7 @@
+ #include "h264bsd_vlc.h"
+ 
+ #include "../profile.h"
++#include "../rsph264_internal.h"
+ 
+ /*------------------------------------------------------------------------------
+     2. External compiler flags
+@@ -243,7 +244,11 @@ u32 h264bsdDecodeSliceData(strmData_t *pStrmData, storage_t *pStorage,
+         currMbAddr = h264bsdNextMbAddress(pStorage->sliceGroupMap,
+             pStorage->picSizeInMbs, currMbAddr);
+         if (!prevSkipped)
++        {
+             pStorage->mbLayerIdx = (pStorage->mbLayerIdx+1)%NUM_PARALLEL_MACROBLOCKS;
++            if (pStorage->mbLayerIdx == 0)
++                rsph264_sync();
++        }
+         /* data left in the buffer but no more macroblocks for current slice
+          * group -> error */
+         if (moreMbs && !currMbAddr)
+diff --git a/src/video/rsph264.c b/src/video/rsph264.c
+index d6ae51c..f8d4896 100644
+--- a/src/video/rsph264.c
++++ b/src/video/rsph264.c
+@@ -370,7 +370,7 @@ inline void rsph264_queue_set_packed_delta_buffer(
+     int cache_flags,
+     const uint8_t *src) {
+ 
+-    #define PACKED_DELTA_MAX 840    // keep this in sync with rsph264.S
++    #define PACKED_DELTA_MAX 1152    // keep this in sync with rsph264.S
+ 
+     if (!(cache_flags & RSPH264_CACHE_SKIP_SOURCE)) {
+         // We don't know the actual size (it's part of the parsing),
+diff --git a/src/video/rsph264_common.inc b/src/video/rsph264_common.inc
+index a5e25bc..0c875bd 100644
+--- a/src/video/rsph264_common.inc
++++ b/src/video/rsph264_common.inc
+@@ -145,7 +145,7 @@ DC_DEQUANT_INDEX:   # pre-scaled by 2
+ 
+ RSPQ_BeginSavedState
+         .align 4
+-    #define PACKED_DELTA_MAX 840  // keep this in sync with rsph264.c
++    #define PACKED_DELTA_MAX 1152  // keep this in sync with rsph264.c
+         # Buffer for delta coefficients
+     PACKED_DELTA: .dcb.b PACKED_DELTA_MAX
+ 

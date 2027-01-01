@@ -1,0 +1,13 @@
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+ENV N64_INST=/opt/libdragon
+ENV PATH="/opt/libdragon/bin:$PATH"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl wget git make cmake ninja-build \
+    gcc g++ python3 zlib1g-dev libpng-dev libfreetype-dev \
+    ffmpeg xxd pkg-config file && \
+    curl -sL "https://github.com/DragonMinded/libdragon/releases/download/toolchain-continuous-prerelease/gcc-toolchain-mips64-arm64.deb" -o /tmp/tc.deb && \
+    dpkg -i /tmp/tc.deb || apt-get install -f -y && \
+    rm -f /tmp/tc.deb && \
+    rm -rf /var/lib/apt/lists/*
