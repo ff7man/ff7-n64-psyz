@@ -218,38 +218,60 @@ static inline short spu_voice_step(
 }
 
 #ifdef N64
-// Advance the voice by one 16.0 kHz output tick using O(1) intra-block jump + 2-tap linear interpolation
-static inline short spu_voice_step_16000(
-    VoiceState* vs, unsigned sinc, const u8* ram) {
-    unsigned steps = vs->spos >> 16;
-    if (steps) {
-        if (!vs->needs_decode && (unsigned)vs->sample_idx + steps <= ADPCM_BLOCK_SAMPLES) {
+// Run one voice for `chunk` ticks at 16.0 kHz (2-tap linear interpolation),
+// adding it into the stereo buffer `mix`, or only advancing it if mix is NULL.
+// The pitch counter and the two interpolation taps stay in registers; the
+// envelope advances every 8th tick.
+static inline void spu_voice_envelope_step_22(VoiceState* vs);
+
+static inline __attribute__((always_inline)) void spu_voice_run_16000(
+    VoiceState* vs, unsigned sinc, const u8* ram, int vol_l, int vol_r,
+    int32_t* mix, int chunk) {
+    unsigned spos = vs->spos;
+    int g1 = vs->gwin[(vs->gpos + 2) & 3];
+    int g2 = vs->gwin[(vs->gpos + 3) & 3];
+    int env = 0;
+
+    for (int i = 0; i < chunk && vs->active; i++) {
+        unsigned steps = spos >> 16;
+        if (steps) {
             unsigned end = (unsigned)vs->sample_idx + steps;
-            vs->sample_idx = (u8)end;
-            vs->spos &= 0xFFFFu;
-            if (steps == 1u) {
-                vs->gwin[vs->gpos & 3] = vs->samples[end - 1];
-                vs->gpos = (vs->gpos + 1) & 3;
+            if (!vs->needs_decode && end <= ADPCM_BLOCK_SAMPLES) {
+                vs->sample_idx = (u8)end;
+                spos &= 0xFFFFu;
+                g1 = (steps == 1u) ? g2 : vs->samples[end - 2];
+                g2 = vs->samples[end - 1];
             } else {
-                vs->gwin[(vs->gpos + 2) & 3] = vs->samples[end - 2];
-                vs->gwin[(vs->gpos + 3) & 3] = vs->samples[end - 1];
-            }
-        } else {
-            while (vs->spos >= 0x10000) {
-                if (!spu_voice_decode_one_sample(vs, ram)) {
-                    vs->spos = 0;
-                    break;
+                vs->gwin[(vs->gpos + 2) & 3] = (short)g1;
+                vs->gwin[(vs->gpos + 3) & 3] = (short)g2;
+                while (spos >= 0x10000) {
+                    if (!spu_voice_decode_one_sample(vs, ram)) {
+                        spos = 0;
+                        break;
+                    }
+                    spos -= 0x10000;
                 }
-                vs->spos -= 0x10000;
+                g1 = vs->gwin[(vs->gpos + 2) & 3];
+                g2 = vs->gwin[(vs->gpos + 3) & 3];
+            }
+        }
+        int s = (short)(g1 + (((g2 - g1) * (int)((spos >> 8) & 0xFFu)) >> 8));
+        spos += sinc;
+        if ((i & 7) == 0) {
+            spu_voice_envelope_step_22(vs);
+            env = (vs->env_state == ADSR_OFF) ? 0 : vs->env_vol;
+        }
+        if (mix) {
+            int scaled = (s * env) >> 15;
+            if (scaled) {
+                mix[i * 2] += (scaled * vol_l) >> 15;
+                mix[i * 2 + 1] += (scaled * vol_r) >> 15;
             }
         }
     }
-
-    int g1 = vs->gwin[(vs->gpos + 2) & 3];
-    int g2 = vs->gwin[(vs->gpos + 3) & 3];
-    int frac = (int)((vs->spos >> 8) & 0xFFu);
-    vs->spos += sinc;
-    return (short)(g1 + (((g2 - g1) * frac) >> 8));
+    vs->spos = spos;
+    vs->gwin[(vs->gpos + 2) & 3] = (short)g1;
+    vs->gwin[(vs->gpos + 3) & 3] = (short)g2;
 }
 #endif
 

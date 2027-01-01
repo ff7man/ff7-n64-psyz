@@ -452,26 +452,10 @@ static void spu_pull_chunk_16000(short* out, int chunk) {
             int vol_r = voice_vol(rxx->voice[v].volume.right);
 
             if (vol_l == 0 && vol_r == 0) {
-                for (int i = 0; i < chunk; i++) {
-                    if (!vs->active) break;
-                    (void)spu_voice_step_16000(vs, sinc, spu.ram);
-                    if ((i & 7) == 0) spu_voice_envelope_step_22(vs);
-                }
+                spu_voice_run_16000(vs, sinc, spu.ram, 0, 0, NULL, chunk);
             } else {
-                int env = (vs->env_state == ADSR_OFF) ? 0 : vs->env_vol;
-                for (int i = 0; i < chunk; i++) {
-                    if (!vs->active) break;
-                    short s = spu_voice_step_16000(vs, sinc, spu.ram);
-                    if ((i & 7) == 0) {
-                        spu_voice_envelope_step_22(vs);
-                        env = (vs->env_state == ADSR_OFF) ? 0 : vs->env_vol;
-                    }
-                    int scaled = ((int)s * env) >> 15;
-                    if (scaled) {
-                        s_n64_mix_buf[i * 2]     += (scaled * vol_l) >> 15;
-                        s_n64_mix_buf[i * 2 + 1] += (scaled * vol_r) >> 15;
-                    }
-                }
+                spu_voice_run_16000(
+                    vs, sinc, spu.ram, vol_l, vol_r, s_n64_mix_buf, chunk);
             }
             rxx->voice[v].volumex = (unsigned short)((vs->env_state == ADSR_OFF) ? 0 : vs->env_vol);
         }
@@ -487,11 +471,7 @@ static void spu_pull_chunk_16000(short* out, int chunk) {
             unsigned pitch = rxx->voice[v].pitch & 0x3FFFu;
             unsigned sinc = pitch ? (pitch * 44u + (pitch >> 3)) : 3u;
             vs->sinc = sinc;
-            for (int i = 0; i < chunk; i++) {
-                if (!vs->active) break;
-                (void)spu_voice_step_16000(vs, sinc, spu.ram);
-                if ((i & 7) == 0) spu_voice_envelope_step_22(vs);
-            }
+            spu_voice_run_16000(vs, sinc, spu.ram, 0, 0, NULL, chunk);
             rxx->voice[v].volumex = (unsigned short)((vs->env_state == ADSR_OFF) ? 0 : vs->env_vol);
         }
     }
