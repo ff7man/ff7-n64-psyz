@@ -13,12 +13,9 @@ import zlib
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DECOMP_DIR = os.path.join(SCRIPT_DIR, "ff7-decomp")
-# Your own disc 1 image. Only main() (the cartridge-only data set) reads these two.
+# Your own disc 1 image. Used by prepare_disc_files.py.
 DISC1_BIN = os.path.join(os.environ.get("FF7_DISC_DIR", os.path.join(SCRIPT_DIR, "discs")),
                          "Final Fantasy VII (USA) (Disc 1).bin")
-# tools/cart/cart1_manifest.json of the third-party FF7 N64 builder (not included here)
-MANIFEST_JSON = os.path.join(os.environ.get("FF7_BUILDER_DIR", os.path.join(SCRIPT_DIR, "..", "ff7_builder_source")),
-                             "tools", "cart", "cart1_manifest.json")
 DFS_ROOT = os.path.join(SCRIPT_DIR, "dfs_root")
 
 # LZ4: unpacks over twice as fast as aPLib ("-c 2 -w 256"), which the game also reads.
@@ -912,86 +909,10 @@ def convert_existing_dfs(dfs_root, mkasset_bin):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--convert-existing-dfs", default=None, help="Convert existing dfs_root in-place")
+    ap.add_argument("--convert-existing-dfs", required=True, help="Convert existing dfs_root in-place")
     ap.add_argument("--mkasset", default=shutil.which("mkasset"), help="Path to libdragon mkasset binary")
     args = ap.parse_args()
-
-    if args.convert_existing_dfs:
-        convert_existing_dfs(args.convert_existing_dfs, args.mkasset)
-        return
-
-    with open(MANIFEST_JSON, "r") as f:
-        manifest = json.load(f)
-    m1_fields = set(manifest["m1"]["fields"])
-    _, file_to_cname = load_magic_metadata()
-    keep_magic = set(file_to_cname.keys())
-
-    with open(DISC1_BIN, "rb") as img:
-        pvd = read_sectors(img, 16, 1)
-        _, root_sec, root_sz, _ = parse_record(pvd, 156)
-        all_files = list(walk_iso(img, root_sec, root_sz))
-
-        selected = []
-        for path, sec, sz in all_files:
-            if path.startswith("MOVIE/") and path not in (
-                "MOVIE/OPENING.BIN",
-                "MOVIE/STAFF.BIN",
-                "MOVIE/STAFF2.BIN",
-            ):
-                continue
-            if path.startswith("MINI/") or path.startswith("WORLD/"):
-                continue
-            if path.startswith("MAGIC/") and path not in keep_magic:
-                continue
-            if path.startswith("STAGE2/"):
-                continue
-            if path.startswith("STAGE1/STAGE"):
-                num = int(path[12:14])
-                if num >= 20:
-                    continue
-            if path.startswith(("ENEMY2/", "ENEMY3/", "ENEMY4/", "ENEMY5/")):
-                continue
-            if path.startswith("ENEMY6/ENEMY"):
-                continue
-            if path.startswith("FIELD/"):
-                base = path[6:]
-                stem, ext = os.path.splitext(base)
-                if ext in (".DAT", ".MIM", ".BSX") and stem not in m1_fields:
-                    continue
-            selected.append((path, sec, sz))
-
-        if os.path.exists(DFS_ROOT):
-            shutil.rmtree(DFS_ROOT)
-        os.makedirs(os.path.join(DFS_ROOT, "cd"), exist_ok=True)
-
-        toc_entries = []
-        total_bytes = 0
-        for path, sec, sz in sorted(selected, key=lambda x: x[1]):
-            n_sec = (sz + USER_SIZE - 1) // USER_SIZE
-            raw = read_sectors(img, sec, n_sec)[:sz]
-            conv = convert_asset(path, raw, args.mkasset)
-            out_path = os.path.join(DFS_ROOT, "cd", path)
-            os.makedirs(os.path.dirname(out_path), exist_ok=True)
-            with open(out_path, "wb") as out:
-                out.write(conv)
-            total_bytes += len(conv)
-            path_bytes = path.encode("ascii")[:47]
-            toc_entries.append(
-                struct.pack(">III48s", sec, max(1, n_sec), len(conv), path_bytes)
-            )
-
-        toc_path = os.path.join(DFS_ROOT, "cd_toc.bin")
-        with open(toc_path, "wb") as f:
-            f.write(struct.pack(">II", 0x43445443, len(toc_entries)))
-            for ent in toc_entries:
-                f.write(ent)
-
-        if args.mkasset:
-            convert_existing_dfs(DFS_ROOT, args.mkasset)
-
-        print(
-            f"Packed {len(toc_entries)} files ({total_bytes / (1024*1024):.2f} MiB) into {DFS_ROOT}"
-        )
+    convert_existing_dfs(args.convert_existing_dfs, args.mkasset)
 
 
 if __name__ == "__main__":

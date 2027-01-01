@@ -35,6 +35,7 @@ Pepasofts version removes some graphics and overhauls menus for performance whil
 | `ff7-decomp/tools/psyz/psyz/src/n64/` | The N64 backend: GPU, audio, CD, input |
 | `patches/libdragon.patch` | Changes needed on top of libdragon |
 | `extract_discs.py`, `build_discs.py`, `pack_dat.py` | Disc images to `ff7.dat` |
+| `movie_extract.py` | Disc movies to a form `ffmpeg` can decode |
 | `prepare_disc_files.py` | Disc 1 files the build needs |
 | `build.sh` | Builds `ff7_slim.z64` |
 
@@ -43,11 +44,6 @@ Pepasofts version removes some graphics and overhauls menus for performance whil
 - libdragon, `preview` branch at commit `39d0d60`, and its mips64 toolchain
 - CMake, Ninja, a host C compiler, Python 3
 - For the game data: `ffmpeg` 9 (`ffmpeg` and `ffprobe` on `PATH`)
-- For the game data: `tools/convert/movie_extract.py` from the third-party
-  [FF7 N64 builder](https://pepasoft.com/games/ff7-n64/builder/). It is not
-  ours and is not redistributed here. Set `FF7_BUILDER_DIR` to your copy
-  (default `../ff7_builder_source`). Replacing this dependency would be a
-  welcome contribution.
 
 ## Building
 

@@ -43,7 +43,7 @@ def convert_file(job):
 
 
 def encode_movie(key):
-    """h264-small of ff7_builder_source/tools/convert/movie_n64.py."""
+    """Encoder settings of the "h264-small" profile of the pepasoft FF7 N64 builder."""
     src = os.path.join(WORK, "mv", key)
     out = os.path.join(WORK, "enc")
     if not os.path.exists(os.path.join(out, key + ".done")):

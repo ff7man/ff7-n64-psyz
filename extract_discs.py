@@ -16,9 +16,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-# movie_extract.py comes from the third-party FF7 N64 builder (not included here)
-BUILDER = os.environ.get("FF7_BUILDER_DIR", os.path.join(HERE, "..", "ff7_builder_source"))
-sys.path.insert(0, os.path.join(BUILDER, "tools", "convert"))
 from build_n64_assets import parse_record, read_sectors, walk_iso  # noqa: E402
 import movie_extract  # noqa: E402
 
