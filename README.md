@@ -1,8 +1,9 @@
 # ff7-n64-psyz
 
-An experimental port of *Final Fantasy VII* (PS1, USA) to the Nintendo 64,
-built from a C decompilation running on [PSY-Z](https://github.com/Xeeynamo/psyz)
-and [libdragon](https://github.com/DragonMinded/libdragon) and the ai assisted decomp by [alan09086](https://github.com/alan09086/ff7-decomp/). A fork of [gopher64](https://github.com/ff7man/gopher64-mcp) was made to assist with development and debugging. 
+This is an experimental port of *Final Fantasy VII* (PS1, USA) to the Nintendo 64,
+built from a C decompilation running on [PSY-Z](https://github.com/Xeeynamo/psyz), 
+[libdragon](https://github.com/DragonMinded/libdragon) and the ai assisted decomp by [alan09086](https://github.com/alan09086/ff7-decomp/). 
+A fork of [gopher64](https://github.com/ff7man/gopher64-mcp) was also made to assist with development and debugging. 
 
 This is currently a work in progress. Contributions are welcome.
 
@@ -19,7 +20,8 @@ There are already two projects out there to put ff7 on the n64 and have better p
 
 However they have yet to share the source code to how they did what they did. They provide binaries that build their roms and I don't think that is right, so I started this effort. I hope they change their minds. This project is only a day old and works pretty well with minimal optimizations.
 
-Pepasofts version removes some graphics and overhauls menus for performance while requiring 4 cartridges and a memory card. Chrono64's avoided doing that and using a single cartridge with an SD card image of the game assets. This build takes Chrono64's cleaner approach. 
+Pepasofts version removes some graphics and overhauls menus for performance while requiring 4 cartridges and a memory card. He has not released more than a demo, although I have been successful in reverse engineering his build and making them.
+Chrono64's build avoided removing graphics and overhauling menus and uses a single cartridge with an SD card image of the game assets. This build uses Chrono64's cleaner approach, one cartridge, sd card assets, and no memory card.  I haven't removed textures or done much to optimize things. I do use lz4 compression as it's faster while being only slightly bigger compared to aplib. I do use smaller videos like pepasoft as I'm not sure what format Chrono64 used. 
 
 ## Current State
 
