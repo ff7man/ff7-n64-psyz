@@ -184,6 +184,8 @@ void SysBattleSwirlInit(void) {
         MoveImage(&rect, 0, SWIRL_DRAW_Y);
     }
 
+#ifndef N64
+    // N64 feeds the swirl from the framebuffer (Draw_MoveImage), never this copy
     for (i = 0; i < SWIRL_STRIP_COUNT + 1; i++) {
         prevRect = rect;
         prevPixels = pixels;
@@ -203,6 +205,7 @@ void SysBattleSwirlInit(void) {
             StoreImage(&rect, pixels);
         }
     }
+#endif
 
     setVector(&SWIRL_DATA->scale, SWIRL_INITIAL_SCALE_XY, SWIRL_INITIAL_SCALE_XY, SWIRL_SCALE_ONE);
     SWIRL_DATA->scaleDelta = SWIRL_INITIAL_SCALE_DELTA;

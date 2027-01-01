@@ -465,6 +465,7 @@ CdlFILE* N64_CdSearchFile(CdlFILE* fp, char* name) {
 }
 
 static int OpenTocDfsFile(const N64CdTocEntry* e) {
+    N64_AudioPump(); // loads run without VSync: refill between files
     int idx = (int)(e - s_toc);
     if (s_cached_idx != idx) {
         if (s_cached_dfs >= 0) {

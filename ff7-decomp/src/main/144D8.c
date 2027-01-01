@@ -73,8 +73,11 @@ void func_800146A4(void) {
         case GAMESTATE_BATTLE:
             SysBattleSwirlInit();
 #ifdef N64
+            // VSync(0) waits a full field after the callback's drawing;
+            // VSync(2) absorbs it. The first wait puts drawing in step 1.
+            VSync(0);
             while (D_80095DD4) {
-                WAIT_VSYNC_CALLBACK();
+                VSync(2);
             }
 #endif
             func_80014658(BATTLE_BATTLE, BATTLE_Main);
