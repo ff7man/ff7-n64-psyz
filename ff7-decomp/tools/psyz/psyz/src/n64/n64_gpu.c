@@ -3290,6 +3290,25 @@ void* __wrap_malloc(size_t size) {
     return __real_malloc(size);
 }
 
+// wav64_open allocates with memalign, which would otherwise land on the nearly
+// full newlib heap. Only the movie soundtrack is redirected to region 3: it is
+// closed before the arena ends, unlike other audio buffers.
+static int s_movie_wav_opening = 0;
+extern void* __real_memalign(size_t align, size_t size);
+
+void* __wrap_memalign(size_t align, size_t size) {
+    if (s_movie_wav_opening && s_movie_arena_active && align <= 64u) {
+        N64MovieUncachedRegion* reg = &s_movie_regions[3];
+        uint32_t aligned_sz = (uint32_t)((size + 63u) & ~63u);
+        if (reg->enabled && reg->used + aligned_sz <= reg->cap) {
+            void* p = (void*)(reg->base + reg->used);
+            reg->used += aligned_sz;
+            return p;
+        }
+    }
+    return __real_memalign(align, size);
+}
+
 void __wrap_free(void* ptr) {
     if (!ptr) {
         return;
@@ -3486,7 +3505,9 @@ int N64_MovieOpen(int movie_id, int total_frames, int mode, int vol_l, int vol_r
         N64_DataClose(wfd);
         Psyz_AudioInit();
         snprintf(rom_wav, sizeof(rom_wav), "/movie/m%03d.wav64", movie_id);
+        s_movie_wav_opening = 1;
         wav64_open(&s_movie_wav, N64_DataPath(rom_wav));
+        s_movie_wav_opening = 0;
         wav64_set_loop(&s_movie_wav, mode == 2);
         s_movie_has_wav = 1;
     }

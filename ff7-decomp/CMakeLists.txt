@@ -284,7 +284,8 @@ function(ff7_configure target)
             -Wl,--wrap=malloc_uncached
             -Wl,--wrap=free_uncached
             -Wl,--wrap=malloc
-            -Wl,--wrap=free)
+            -Wl,--wrap=free
+            -Wl,--wrap=memalign)
         target_compile_definitions(${target} PRIVATE N64=1 LIBDRAGON_PREVIEW=2)
     else()
         target_link_libraries(${target} PRIVATE psyz m ZLIB::ZLIB)
