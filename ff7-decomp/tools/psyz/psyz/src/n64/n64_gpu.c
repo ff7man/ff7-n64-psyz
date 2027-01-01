@@ -79,6 +79,12 @@ static u16 s_cur_tpage = 0;
 static u8 s_twin_and_x = 0xff, s_twin_and_y = 0xff;
 static u8 s_twin_or_x = 0, s_twin_or_y = 0;
 static u32 s_vram_gen = 1;
+// Opaque 4/8bpp polygon textures stay paletted (CI4/CI8), which makes them 2-4x
+// smaller in the texture pool. Only the polygon batcher asks for this. The
+// switch is volatile so a debugger can turn it off to compare the picture.
+static volatile int s_ci_enabled = 1;
+static int s_tex_want_ci = 0;
+static int s_mode_tlut = 0;
 
 static u16 s_boot_bars[16];
 static int s_boot_bar_max = 0;
@@ -544,6 +550,21 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     u16 w_key = (u16)((w & 0x3FF) | ((shrink == 2) ? 0x4000 : ((shrink == 4) ? 0x8000 : ((shrink > 4) ? 0xC000 : 0))));
     u32 twin_key = ((u32)s_twin_and_x << 24) | ((u32)s_twin_and_y << 16) | ((u32)s_twin_or_x << 8) | (u32)s_twin_or_y;
 
+    // CI textures share TMEM with their palette, so only 2KB of texels fit.
+    int ci = 0, ci_stride = 0;
+    if (s_tex_want_ci && s_ci_enabled && !is_32bit) {
+        int depth = (tpage >> 7) & 3;
+        int cw = (w + shrink - 1) / shrink;
+        int ch = (h + shrink - 1) / shrink;
+        if (depth < 2) {
+            ci_stride = ((depth == 0 ? (cw + 1) / 2 : cw) + 7) & ~7;
+            if (ci_stride * ch <= 2048) {
+                ci = depth == 0 ? 16 : 256;
+                tp |= 0x800;
+            }
+        }
+    }
+
     uint32_t cur_k1_hi = ((uint32_t)tp << 16) | (uint32_t)clut;
     uint32_t cur_k1_lo = ((uint32_t)(u16)u0 << 16) | (uint32_t)(u16)v0;
     uint32_t cur_k2_hi = ((uint32_t)w_key << 16) | (uint32_t)(u16)h;
@@ -568,6 +589,9 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     int stride_px = (dw + 3) & ~3;
     int pix_bytes = is_32bit ? 4 : 2;
     uint32_t bytes = (uint32_t)(stride_px * dh * pix_bytes);
+    if (ci) {
+        bytes = (uint32_t)(ci_stride * dh + ci * 2); // indices, then palette
+    }
     uint32_t alloc_bytes = (bytes + 15) & ~15u;
     if (alloc_bytes > TEX_POOL_LO_BYTES) {
         return NULL;
@@ -648,7 +672,34 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     int cy = (clut >> 6) & 511;
     const u16* clut_row = &vram[cy * VRAM_W];
 
-    if (is_32bit) {
+    if (ci) {
+        for (int py = 0; py < dh; py++) {
+            int vv = ((v0 + py * shrink) & s_twin_and_y) | s_twin_or_y;
+            const u16* vrow = &vram[((ty_base + (vv & 0xFF)) & 511) * VRAM_W];
+            uint8_t* drow = (uint8_t*)dst + py * ci_stride;
+            if (ci == 256) {
+                for (int px = 0; px < dw; px++) {
+                    int uu = (((u0 + px * shrink) & s_twin_and_x) | s_twin_or_x) & 0xFF;
+                    drow[px] = (uint8_t)(vrow[(tx + (uu >> 1)) & 1023] >> ((uu & 1) * 8));
+                }
+            } else {
+                for (int px = 0; px < dw; px++) {
+                    int uu = (((u0 + px * shrink) & s_twin_and_x) | s_twin_or_x) & 0xFF;
+                    int idx = (vrow[(tx + (uu >> 2)) & 1023] >> ((uu & 3) * 4)) & 15;
+                    if (px & 1) {
+                        drow[px >> 1] |= (uint8_t)idx;
+                    } else {
+                        drow[px >> 1] = (uint8_t)(idx << 4);
+                    }
+                }
+            }
+        }
+        u16* pal = (u16*)((uint8_t*)dst + ci_stride * dh);
+        for (int i = 0; i < ci; i++) {
+            u16 t = clut_row[(cx_base + i) & 1023];
+            pal[i] = t ? Bgr555ToRgba5551(t) : 0;
+        }
+    } else if (is_32bit) {
         uint32_t* dst32 = (uint32_t*)dst;
         for (int py = 0; py < dh; py++) {
             int vv = ((v0 + py * shrink) & s_twin_and_y) | s_twin_or_y;
@@ -755,7 +806,11 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     e->h = (u16)h;
     e->twin_key = twin_key;
     e->gen = s_vram_gen;
-    e->surf = surface_make(dst, is_32bit ? FMT_RGBA32 : FMT_RGBA16, (uint16_t)dw, (uint16_t)dh, (uint16_t)(stride_px * pix_bytes));
+    if (ci) {
+        e->surf = surface_make(dst, ci == 256 ? FMT_CI8 : FMT_CI4, (uint16_t)dw, (uint16_t)dh, (uint16_t)ci_stride);
+    } else {
+        e->surf = surface_make(dst, is_32bit ? FMT_RGBA32 : FMT_RGBA16, (uint16_t)dw, (uint16_t)dh, (uint16_t)(stride_px * pix_bytes));
+    }
     s_mru_k1_hi = cur_k1_hi;
     s_mru_k1_lo = cur_k1_lo;
     s_mru_k2_hi = cur_k2_hi;
@@ -1189,6 +1244,7 @@ static void SetRdpStdModeCached(int combiner_id, int alpha_cmp, bool semi, int a
     int eff_abr = semi ? (abr & 3) : 0;
     int swirl_bit = (semi && (eff_abr == 0 || eff_abr == 3) && s_swirl_tex_ready) ? 0x800 : 0;
     int key = 0x400 | swirl_bit | (combiner_id << 5) | (alpha_cmp << 4) | ((semi ? 1 : 0) << 3) | eff_abr;
+    key |= s_mode_tlut << 12;
     if (s_last_sprt_mode == key) {
         return;
     }
@@ -1202,6 +1258,9 @@ static void SetRdpStdModeCached(int combiner_id, int alpha_cmp, bool semi, int a
     }
     if (alpha_cmp) {
         rdpq_mode_alphacompare(1);
+    }
+    if (s_mode_tlut) {
+        rdpq_mode_tlut(TLUT_RGBA16);
     }
     SetRdpBlender(semi, eff_abr);
     s_last_sprt_mode = key;
@@ -1229,6 +1288,12 @@ static inline void FastUploadTile0(const surface_t* surf) {
     tex_format_t fmt = surface_get_format(surf);
     int w = surf->width;
     int h = surf->height;
+    if (fmt == FMT_CI4 || fmt == FMT_CI8) {
+        rdpq_tex_upload(TILE0, surf, NULL);
+        rdpq_tex_upload_tlut((uint16_t*)((uint8_t*)surf->buffer + surf->stride * h), 0,
+                             fmt == FMT_CI8 ? 256 : 16);
+        return;
+    }
     if ((fmt == FMT_RGBA16 || fmt == FMT_RGBA32) && (w & 3) == 0 &&
         surf->stride == (uint16_t)(w * (fmt == FMT_RGBA32 ? 4 : 2))) {
         int tmem_pitch = w * 2;
@@ -1372,6 +1437,13 @@ static inline void EmitRspQuad(int tile, uint32_t tri_cmd,
     }
 }
 
+static inline void SetPolyTexMode(const surface_t* surf, bool semi, int abr) {
+    tex_format_t fmt = surface_get_format(surf);
+    s_mode_tlut = (fmt == FMT_CI4 || fmt == FMT_CI8);
+    SetRdpStdModeCached(2, 1, semi, abr);
+    s_mode_tlut = 0;
+}
+
 static void FlushPolyBatch(void) {
     int n = s_poly_batch_len;
     if (n <= 0) return;
@@ -1397,7 +1469,7 @@ static void FlushPolyBatch(void) {
                 int tile;
                 uint32_t tri_cmd;
                 if (surf) {
-                    SetRdpStdModeCached(2, 1, semi, abr);
+                    SetPolyTexMode(surf, semi, abr);
                     if (s_last_surf != surf) {
                         FastUploadTile0(surf);
                         s_last_surf = surf;
@@ -1435,7 +1507,7 @@ static void FlushPolyBatch(void) {
         int tile;
         uint32_t tri_cmd;
         if (target_surf) {
-            SetRdpStdModeCached(2, 1, semi, abr);
+            SetPolyTexMode(target_surf, semi, abr);
             if (s_last_surf != target_surf) {
                 FastUploadTile0(target_surf);
                 s_last_surf = target_surf;
@@ -1761,7 +1833,9 @@ static int Draw_PushPrim_Impl(u_long* words, int max_len) {
                 stw = (tw + shrink - 1) / shrink;
                 sth = (th + shrink - 1) / shrink;
             }
+            s_tex_want_ci = 1;
             surf = GetPs1TexSurfaceScaled(tpage, clut, umin, vmin, tw, th, shrink, tex_mode);
+            s_tex_want_ci = 0;
             if (!surf) return at;
             int uv_shift = 5 - shrink_shift;
             if (uv_shift < 0) uv_shift = 0;
@@ -3290,10 +3364,11 @@ void* __wrap_malloc(size_t size) {
     return __real_malloc(size);
 }
 
-// wav64_open allocates with memalign, which would otherwise land on the nearly
-// full newlib heap. Only the movie soundtrack is redirected to region 3: it is
-// closed before the arena ends, unlike other audio buffers.
+// wav64_open and the mixer's playback buffer are allocated with memalign, which
+// would otherwise land on the nearly full newlib heap. Only the movie soundtrack
+// is redirected to region 3: N64_MovieStop releases both before the arena ends.
 static int s_movie_wav_opening = 0;
+static int s_movie_mixer_buf = 0;
 extern void* __real_memalign(size_t align, size_t size);
 
 void* __wrap_memalign(size_t align, size_t size) {
@@ -3426,6 +3501,16 @@ static void N64_BlitCurrentMovieFrame(void) {
     ApplyPs1Scissor();
 }
 
+// Changing a channel's limits is how the mixer frees its buffer; the second
+// call restores the normal limits.
+static void N64_MovieReleaseMixerBuf(void) {
+    if (s_movie_mixer_buf) {
+        mixer_ch_set_limits(0, 16, 32000, 1 << 20);
+        mixer_ch_set_limits(0, 16, 32000, 0);
+        s_movie_mixer_buf = 0;
+    }
+}
+
 void N64_MovieStop(int keep_cam) {
     if (s_movie_blitter_valid || s_movie_vid || s_movie_has_wav) {
         FlushAllBatches();
@@ -3439,6 +3524,7 @@ void N64_MovieStop(int keep_cam) {
         wav64_close(&s_movie_wav);
         s_movie_has_wav = 0;
     }
+    N64_MovieReleaseMixerBuf();
     if (s_movie_blitter_valid) {
         yuv_blitter_free(&s_movie_blitter);
         s_movie_blitter_valid = 0;
@@ -3534,7 +3620,10 @@ int N64_MovieStartPlay(void* cam_dst) {
     N64_MovieLoadCameraFrame(0, cam_dst);
     if (s_movie_has_wav) {
         Psyz_AudioInit();
+        s_movie_wav_opening = 1;
         wav64_play(&s_movie_wav, 0);
+        s_movie_wav_opening = 0;
+        s_movie_mixer_buf = 1;
         s_movie_wav_playing = 1;
         N64_AudioPump();
     }
@@ -3567,6 +3656,7 @@ int N64_MovieSwitchToTail(void) {
         wav64_close(&s_movie_wav);
         s_movie_has_wav = 0;
     }
+    N64_MovieReleaseMixerBuf(); // before its region is reused below
     video_close(s_movie_vid);
     s_movie_vid = NULL;
     for (int r = 0; r < N64_MOVIE_NUM_REGIONS; r++) {
