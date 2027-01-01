@@ -3364,7 +3364,10 @@ void* __wrap_malloc(size_t size) {
             return p;
         }
     }
-    return __real_malloc(size);
+    // While a movie is open, pad what goes to the newlib heap. gopher64's MI repeat mode writes up to
+    // 7 bytes past a sys_hw_memset whose length is not a multiple of 8, and the h264 decoder clears
+    // a 68-byte heap block that way: it zeroed the size of the heap's top chunk.
+    return __real_malloc(s_movie_arena_active ? size + 8 : size);
 }
 
 // wav64_open and the mixer's playback buffer are allocated with memalign, which
