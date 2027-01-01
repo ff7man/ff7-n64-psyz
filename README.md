@@ -21,7 +21,9 @@ However they have yet to share the source code to how they did what they did. Th
 
 Pepasofts version removes some graphics and overhauls menus for performance while requiring 4 cartridges and a memory card. Chrono64's avoided doing that and using a single cartridge with an SD card image of the game assets. This build takes Chrono64's cleaner approach. 
 
-## State
+## Current State
+
+https://github.com/user-attachments/assets/e5c1f9ec-ca1a-4939-b283-ecc5ad27b2b4
 
 - Boots through the intro screens into the game; Start skips the opening movie.
 - Performance is not there yet. Noticeable lag exists in multiple places. PRs and forks are welcome.
