@@ -1082,32 +1082,34 @@ void Draw_LoadImage(RECT* rect, u_long* p) {
         software_rasterizer.load_image((PS1_RECT*)rect, p);
         return;
     }
-    if (rect->w > 0 && rect->w <= 256 && rect->h > 0 && rect->h <= 4 &&
-        rect->x >= 0 && rect->x + rect->w <= VRAM_W && rect->y >= 0 && rect->y + rect->h <= VRAM_H) {
-        static u16 s_load_prev[4][256];
+    // The game re-sends unchanged palettes and textures (battle re-uploads 30 CLUT rows every frame),
+    // so compare first and invalidate only what differs. Framebuffer areas can be stale in VRAM, so
+    // apart from tiny uploads only rects outside them are compared.
+    int rx = rect->x, ry = rect->y, rw = rect->w, rh = rect->h;
+    if (rw > 0 && rh > 0 && rx >= 0 && rx + rw <= VRAM_W && ry >= 0 && ry + rh <= VRAM_H &&
+        ((rw <= 256 && rh <= 4) || ((rx >= 320 || ry >= 480) && rw * rh <= 16384))) {
         const u16* vram = SoftwareRasterizer_GetVram();
-        int rw = rect->w, rh = rect->h;
-        for (int dy = 0; dy < rh; dy++) {
-            memcpy(s_load_prev[dy], &vram[(rect->y + dy) * VRAM_W + rect->x], (size_t)rw * sizeof(u16));
-        }
-        software_rasterizer.load_image((PS1_RECT*)rect, p);
+        const u16* src = (const u16*)p;
         int min_dx = rw, max_dx = -1, min_dy = rh, max_dy = -1;
-        for (int dy = 0; dy < rh; dy++) {
-            const u16* cur = &vram[(rect->y + dy) * VRAM_W + rect->x];
-            for (int dx = 0; dx < rw; dx++) {
-                if (cur[dx] != s_load_prev[dy][dx]) {
-                    if (dx < min_dx) min_dx = dx;
-                    if (dx > max_dx) max_dx = dx;
-                    if (dy < min_dy) min_dy = dy;
-                    if (dy > max_dy) max_dy = dy;
-                }
+        for (int dy = 0; dy < rh; dy++, src += rw) {
+            const u16* cur = &vram[(ry + dy) * VRAM_W + rx];
+            // VRAM holds the texels byte-swapped (see the rasterizer's load_image)
+            int first = 0, last = rw - 1;
+            while (first < rw && cur[first] == __builtin_bswap16(src[first])) first++;
+            if (first == rw) {
+                continue;
             }
+            while (cur[last] == __builtin_bswap16(src[last])) last--;
+            if (first < min_dx) min_dx = first;
+            if (last > max_dx) max_dx = last;
+            if (min_dy == rh) min_dy = dy;
+            max_dy = dy;
         }
-        if (max_dx < min_dx) {
-            return; // Identical VRAM upload (e.g. unchanged palette rows): skip flush & cache invalidation
+        if (max_dx < 0) {
+            return; // Identical VRAM upload: skip flush & cache invalidation
         }
-        int cx = rect->x + min_dx;
-        int cy = rect->y + min_dy;
+        int cx = rx + min_dx;
+        int cy = ry + min_dy;
         int cw = max_dx - min_dx + 1;
         int ch = max_dy - min_dy + 1;
         MC_VramWrite(cx, cy, cw, ch, 13);
@@ -1115,6 +1117,7 @@ void Draw_LoadImage(RECT* rect, u_long* p) {
         if (cy < 240) {
             s_swirl_tex_ready = 0;
         }
+        software_rasterizer.load_image((PS1_RECT*)rect, p);
         InvalidateVramRect(cx, cy, cw, ch);
         return;
     }
