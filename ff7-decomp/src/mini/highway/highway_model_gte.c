@@ -3,6 +3,10 @@
 #include <game.h>
 #include <libetc.h>
 #include <psxsdk/inline_c.h>
+#ifdef N64
+// transforms without a call per vertex
+#include <psyz/gte_inline_n64.h>
+#endif
 
 // Equivalent body, not a match. The original is hand-written assembly: its frame is 0x3C bytes, which GCC
 // never emits, and it holds each product column in registers across the next GTE command. It is the routine

@@ -138,7 +138,7 @@ static inline s32 ChocoboDrawTrackG3(s32 i, s32 n, s32 cull) {
 
     gte_ldv3c(src->v);
     gte_rtpt();
-    c.f.rg = src->v[0].pad;
+    c.f.rg = PS1_UV16(src->v[0].pad);
     c.f.b = src->v[1].pad;
     p = (POLY_G3*)&D_800F5074->prims[n];
     *(ChocoboTrackColor*)&p->r1 = c.f;
@@ -166,9 +166,9 @@ static inline s32 ChocoboDrawTrackG3(s32 i, s32 n, s32 cull) {
     }
     z /= 4;
     // Dead store builds the first colour again before the second.
-    c.f.rg = src->v[0].pad;
+    c.f.rg = PS1_UV16(src->v[0].pad);
     c.f.b = src->v[1].pad;
-    c.f.rg = src->v[2].pad;
+    c.f.rg = PS1_UV16(src->v[2].pad);
     c.f.b = src->v[1].pad >> 8;
     *(u32*)&p->r2 = c.word;
     addPrim(&D_800F5074->ot[z], p);
@@ -207,7 +207,7 @@ static inline s32 ChocoboDrawTrackG4(s32 i, s32 n, s32 cull) {
     gte_ldv0(&src->v[3]);
     gte_rtps();
     c.f.b = src->v[1].pad >> 8;
-    c.f.rg = src->v[2].pad;
+    c.f.rg = PS1_UV16(src->v[2].pad);
     *(ChocoboTrackColor*)&p->r1 = c.f;
     gte_readflg(flag);
     if (flag < 0) {
@@ -229,7 +229,7 @@ static inline s32 ChocoboDrawTrackG4(s32 i, s32 n, s32 cull) {
         z = z3;
     }
     z /= 4;
-    c.f.rg = src->v[3].pad;
+    c.f.rg = PS1_UV16(src->v[3].pad);
     c.f.b = src->rgb3.pad;
     *(u32*)&p->r2 = c.word;
     addPrim(&D_800F5074->ot[z], p);
@@ -280,7 +280,7 @@ static inline s32 ChocoboDrawTrackSprite(ChocoboTrackSprite* src, s32 n) {
     p->y2 = p->y3 = top.xy.vy;
     *(u16*)&p->u2 = s.uv2;
     *(u16*)&p->u3 = s.uv3;
-    *(u32*)&p->r0 = 0x2E808080;
+    *(u32*)&p->r0 = PS1_RGBA32(0x2E808080);
     p->clut = s.clut;
     p->tpage = s.tpage;
     setlen(p, 9);

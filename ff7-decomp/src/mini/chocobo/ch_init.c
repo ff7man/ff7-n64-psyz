@@ -95,6 +95,11 @@ void ChocoboInitMusic(void) {
     AkaoExec();
 }
 
+#ifdef N64
+void N64_ChocoboSwapOverlay(void); // src/pc/mini_chocobo.c
+void N64_ChocoboSwapAssets(s32 trackSize);
+#endif
+
 void func_800A18BC(void) {
     RECT rect;
     s32* ptr;
@@ -102,6 +107,9 @@ void func_800A18BC(void) {
     POLY_F4* p1;
     s32 i;
 
+#ifdef N64
+    N64_ChocoboSwapOverlay();
+#endif
     rect = D_800A0018;
     ptr = &D_800B7530;
     for (;;) {
@@ -380,6 +388,10 @@ static void ChocoboLoadTrackData(s32 arg0, s32 arg1) {
 
     while (SystemCdromReadChain()) {
     }
+#ifdef N64
+    // the unpacked sizes of the two tracks
+    N64_ChocoboSwapAssets(arg0 ? 432660 : 511700);
+#endif
 }
 
 static void ChocoboLoadTextures(void) {

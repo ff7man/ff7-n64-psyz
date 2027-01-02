@@ -98,8 +98,8 @@ void func_800A8AE8(void) {
             D_800B7354[i].clut = getClut(0x270, racer->unk92 + 0xFA);
             D_800B73CC[i].w = D_800B73CC[i].h = 24;
             D_800B7354[i].w = D_800B7354[i].h = 32;
-            *(u32*)&D_800B73CC[i].r0 = 0x64808080; // setSprt, rgb at 128, 128, 128
-            *(u32*)&D_800B7354[i].r0 = 0x64808080;
+            *(u32*)&D_800B73CC[i].r0 = PS1_RGBA32(0x64808080); // setSprt, rgb at 128, 128, 128
+            *(u32*)&D_800B7354[i].r0 = PS1_RGBA32(0x64808080);
             setlen(&D_800B73CC[i], 4);
             setlen(&D_800B7354[i], 4);
         }
