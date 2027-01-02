@@ -141,6 +141,9 @@ void N64_AudioPump(void) {
                 if (vr < 0.0f) vr = 0.0f; else if (vr > 1.0f) vr = 1.0f;
                 mixer_ch_set_vol(0, vl, vr);
                 mixer_poll(s_mixer_stage, nframes);
+                // The RSP writes this buffer by DMA: drop the cache lines that
+                // still hold the samples of the last call.
+                data_cache_hit_invalidate(s_mixer_stage, sizeof(s_mixer_stage));
                 int nsamples = nframes * 2;
                 for (int i = 0; i < nsamples; i++) {
                     int sum = (int)s_audio_stage[i] + (int)s_mixer_stage[i];
