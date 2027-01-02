@@ -846,6 +846,9 @@ def convert_asset(path, raw, mkasset_bin=None):
     if path.startswith("MAGIC/") and path.endswith(".BIN"):
         conv_mag = convert_magic_bin(path, raw)
         return prepack_fast_n64(path, conv_mag, mkasset_bin)
+    if path.startswith("WORLD/"):
+        import build_n64_world  # it imports this module
+        return build_n64_world.convert(path, bytes(b), mkasset_bin)
     return prepack_fast_n64(path, bytes(b), mkasset_bin)
 
 

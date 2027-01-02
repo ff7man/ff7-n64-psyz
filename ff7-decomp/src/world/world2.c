@@ -876,9 +876,9 @@ void WmScaleModelVertexes(FieldModelPart* part, s16 scale, s32 force) {
             gte_ldv0(&verts[i]);
             gte_rt();
             gte_stlvnl(out);
-            verts[i].vx = *(u16*)&out->vx;
-            verts[i].vy = *(u16*)&out->vy;
-            verts[i].vz = *(u16*)&out->vz;
+            verts[i].vx = out->vx;
+            verts[i].vy = out->vy;
+            verts[i].vz = out->vz;
         }
         ((WorldPartData*)part->data)->flags |= 1;
     }
@@ -994,7 +994,7 @@ void WmApplyPolyLightingToPacket(FieldModelPart* part, s16 r, s16 g, s16 b) {
     bOffset = b << 4;
 
     if (*(s32*)getScratchAddr(128) & 1) {
-        counts = *(u32*)&part->polyGT4Count;
+        counts = WM_PART_COUNTS(part->polyGT4Count);
         count = counts & 0xFF;
         for (i = 0; i < count; i++, packets += sizeof(POLY_GT4), polygons += 6) {
             POLY_GT4* polyGT4 = (POLY_GT4*)packets;
@@ -1059,7 +1059,7 @@ void WmApplyPolyLightingToPacket(FieldModelPart* part, s16 r, s16 g, s16 b) {
             setcode(polyFT3, code);
         }
 
-        counts = *(u32*)&part->polyF3Count;
+        counts = WM_PART_COUNTS(part->polyF3Count);
         count = counts & 0xFF;
         for (i = 0; i < count; i++, packets += sizeof(POLY_F3), polygons += 2) {
             POLY_F3* polyF3 = (POLY_F3*)packets;
@@ -1125,7 +1125,7 @@ void WmApplyPolyLightingToPacket(FieldModelPart* part, s16 r, s16 g, s16 b) {
         }
 
     } else {
-        counts = *(u32*)&part->polyGT4Count;
+        counts = WM_PART_COUNTS(part->polyGT4Count);
         count = counts & 0xFF;
         for (i = 0; i < count; i++, packets += sizeof(POLY_GT4), polygons += 6) {
             POLY_GT4* polyGT4 = (POLY_GT4*)packets;
@@ -1198,7 +1198,7 @@ void WmApplyPolyLightingToPacket(FieldModelPart* part, s16 r, s16 g, s16 b) {
             }
         }
 
-        counts = *(u32*)&part->polyF3Count;
+        counts = WM_PART_COUNTS(part->polyF3Count);
         count = counts & 0xFF;
         for (i = 0; i < count; i++, packets += sizeof(POLY_F3), polygons += 2) {
             POLY_F3* polyF3 = (POLY_F3*)packets;
@@ -1380,7 +1380,7 @@ void WmCalculatePartLighting(FieldModelPart* part, s32 force) {
         return;
     }
     polygons = part->data + part->polygonsOffset;
-    counts = *(u32*)&part->polyGT4Count;
+    counts = WM_PART_COUNTS(part->polyGT4Count);
     count = counts & 0xFF;
     for (i = 0; i < count; i++, polygons += 24) {
         CVECTOR* colors = (CVECTOR*)polygons;
@@ -1429,7 +1429,7 @@ void WmCalculatePartLighting(FieldModelPart* part, s32 force) {
         polygons[5] = scratch[1];
         polygons[6] = scratch[2];
     }
-    counts = *(u32*)&part->polyF3Count;
+    counts = WM_PART_COUNTS(part->polyF3Count);
     count = counts & 0xFF;
     for (i = 0; i < count; i++, polygons += 8) {
         gte_ldv0(&normals[polygons[7]]);
@@ -1768,7 +1768,7 @@ void WmUpdatePacketForModelPartWithMatrixes(FieldModelPart* part, SVECTOR* side,
         packets += part->packetBufferSize;
     }
 
-    counts = *(u32*)&part->polyGT4Count;
+    counts = WM_PART_COUNTS(part->polyGT4Count);
     count = counts & 0xFF;
     for (i = 0; i < count; i++, packets += sizeof(POLY_GT4), polygon += 6) {
         POLY_GT4* polyGT4 = (POLY_GT4*)packets;
@@ -1881,7 +1881,7 @@ void WmUpdatePacketForModelPartWithMatrixes(FieldModelPart* part, SVECTOR* side,
         }
     }
 
-    counts = *(u32*)&part->polyF3Count;
+    counts = WM_PART_COUNTS(part->polyF3Count);
     count = counts & 0xFF;
     for (i = 0; i < count; i++, packets += sizeof(POLY_F3), polygon += 2) {
         POLY_F3* polyF3 = (POLY_F3*)packets;
@@ -2071,7 +2071,7 @@ void WmUpdatePartLighting(FieldModelPart* part) {
     if (D_800C752C) {
         packets += part->packetBufferSize;
     }
-    counts = *(u32*)&part->polyGT4Count;
+    counts = WM_PART_COUNTS(part->polyGT4Count);
     count = counts & 0xFF;
     for (i = 0; i < count; i++, packets += sizeof(POLY_GT4), polygons += 0x18) {
 #ifdef PLATFORM_PSYZ
@@ -2165,7 +2165,7 @@ void WmUpdatePartLighting(FieldModelPart* part) {
             setcode(packets, code);
         }
     }
-    counts = *(u32*)&part->polyF3Count;
+    counts = WM_PART_COUNTS(part->polyF3Count);
     count = counts & 0xFF;
     for (i = 0; i < count; i++, packets += sizeof(POLY_F3), polygons += 8) {
 #ifdef PLATFORM_PSYZ

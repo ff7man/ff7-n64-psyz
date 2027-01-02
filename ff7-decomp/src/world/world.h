@@ -6,6 +6,46 @@
 
 #define ABS(x) ((x <= 0) ? -(x) : (x))
 
+// The WORLD/ data is converted to the console's byte order when the game data is
+// built (build_n64_world.py). These cover the places that read part of a wider
+// value, which on the N64 lies the other way round.
+#ifdef N64
+// A packed screen position, as the GTE macros store it
+#define WM_SXY_X(v) ((s16)((u32)(v) >> 16))
+#define WM_SXY_Y(v) ((s16)(v))
+// ... and turned into the PS1 form, x in the low half
+#define WM_SXY_PS1(v) (((u32)(v) << 16) | ((u32)(v) >> 16))
+// Four polygon counts of a model part, the first in the low byte
+#define WM_PART_COUNTS(field) __builtin_bswap32(*(u32*)&(field))
+// The high byte of a triangle's textureAndLocationAndFlags
+#define WM_TRI_HIGH_BYTE(tri) (((u8*)&(tri)->textureAndLocationAndFlags)[0])
+#else
+#define WM_SXY_X(v) ((s16)(v))
+#define WM_SXY_Y(v) ((s16)((u32)(v) >> 16))
+#define WM_SXY_PS1(v) ((u32)(v))
+#define WM_PART_COUNTS(field) (*(u32*)&(field))
+#define WM_TRI_HIGH_BYTE(tri) (((u8*)&(tri)->textureAndLocationAndFlags)[1])
+#endif
+
+// The savemap's memory banks hold numbers low byte first, as the field scripts
+// write them
+static inline u16 WmGetLe16(const void* p) {
+    const u8* b = (const u8*)p;
+    return b[0] | (b[1] << 8);
+}
+static inline s32 WmGetLe32(const void* p) {
+    return WmGetLe16(p) | (WmGetLe16((const u8*)p + 2) << 16);
+}
+static inline void WmSetLe16(void* p, s32 value) {
+    u8* b = (u8*)p;
+    b[0] = value;
+    b[1] = value >> 8;
+}
+static inline void WmSetLe32(void* p, s32 value) {
+    WmSetLe16(p, value);
+    WmSetLe16((u8*)p + 2, value >> 16);
+}
+
 typedef struct {
     /* 0x00 */ u8 vert[3];
     /* 0x03 */ u8 walkabilityAndScript; // packed of 5 bits for walkabilty and 3

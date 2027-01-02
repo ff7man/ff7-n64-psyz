@@ -32,7 +32,7 @@ def convert_file(job):
     with open(os.path.join(WORK, "raw", sub, "cd", path), "rb") as f:
         raw = f.read()
     # Overlays and data the converter knows nothing about stay as on the disc.
-    if path.startswith(("WORLD/", "MINI/", "SNOVA/", "MOVIE/")) or (path.startswith("MAGIC/") and path not in keep_magic):
+    if path.startswith(("MINI/", "SNOVA/", "MOVIE/")) or (path.startswith("MAGIC/") and path not in keep_magic):
         conv = raw
     else:
         conv = A.convert_asset(path, raw, os.path.join(BIN, "mkasset"))

@@ -568,20 +568,23 @@ int N64_CdFastLoadLzs(int sectorNo, size_t size, void* dst) {
                     return 1;
                 }
                 // Zero-heap true in-place fallback inside PS1 RAM scratch staging
-                if (margin <= 256u) {
+                // WORLD/*.TXZ: too big for the heap, and needs ~2 KB of margin
+                if (margin <= 4096u) {
                     // the assembly decoders write up to 8 bytes past the output
                     uint32_t total_sz = orig_sz + margin + 8;
                     if (cmp_sz > total_sz) total_sz = cmp_sz;
                     total_sz = (total_sz + 15u) & ~15u;
                     uint32_t tail_len = total_sz > orig_sz ? (total_sz - orig_sz + 8u) : 8u;
-                    if (tail_len <= 288u) {
-                        uint8_t tail_save[288];
+                    uint8_t small_tail[288];
+                    uint8_t* tail_save = tail_len <= sizeof(small_tail) ? small_tail : (uint8_t*)malloc(tail_len);
+                    if (tail_save) {
                         memcpy(tail_save, out + orig_sz, tail_len);
                         uint8_t* in_place = out + total_sz - cmp_sz;
                         N64_DataSeek(fh, (int)hdr_sz);
                         N64_DataRead(in_place, (int)cmp_sz, fh);
                         N64_Unpack(hdr[4], in_place, cmp_sz, out, orig_sz);
                         memcpy(out + orig_sz, tail_save, tail_len);
+                        if (tail_save != small_tail) free(tail_save);
                         return 1;
                     }
                 }
