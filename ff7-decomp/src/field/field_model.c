@@ -129,6 +129,9 @@ void FieldModelAddToRender(FieldModelPart* part);
 
 #ifdef PLATFORM_PSYZ
 static FieldBsxModel nativeModels[64];
+u8* NativeFieldModelAlloc(u8** nextFree, u32 size); // src/pc/stubs_field.c
+u8* NativeFieldModelEnd(u8* workspaceEnd, u8* nextFree);
+u8* NativeFieldModelScratch(u8* end);
 #endif
 
 #ifdef N64
@@ -559,11 +562,11 @@ u8* LoadLocalFieldModelAndInitAll(
     // packets made from the section on can end past it. The caller puts the next buffers at the returned end:
     // the opening movie's run-level data started there, and the field's packets wrote into every other frame
     // of it (2026-10-28).
-    if (workspaceEnd < nextFree) {
-        workspaceEnd = nextFree;
-    }
-#endif
+    workspaceEnd = NativeFieldModelEnd(workspaceEnd, nextFree);
+    D_800E0200 = NativeFieldModelScratch(workspaceEnd);
+#else
     D_800E0200 = workspaceEnd;
+#endif
     return workspaceEnd;
 }
 
@@ -571,8 +574,12 @@ u8* FieldModelCreatePktsAndScale(FieldModelEntry* model, u8* nextFree, s32 model
     FieldModelPart* parts;
     u32 i;
 
+#ifdef PLATFORM_PSYZ
+    model->partMatrices = NativeFieldModelAlloc(&nextFree, model->boneCount * sizeof(MATRIX));
+#else
     model->partMatrices = nextFree;
     nextFree += model->boneCount * sizeof(MATRIX);
+#endif
     parts = (FieldModelPart*)(model->modelData + model->partsOffset);
     for (i = 0; i < model->partCount; i++) {
         nextFree = FieldModelCreatePktsForPart(&parts[i], nextFree, 0, modelId);
@@ -620,6 +627,9 @@ u8* FieldModelCreatePktsForPart(FieldModelPart* part, u8* nextFree, s32 relocate
     if (part->packetBufferSize < buffer) {
         part->packetBufferSize = buffer;
     }
+    // both buffers, which may not follow the part before
+    u8* partEnd = nextFree;
+    nextFree = NativeFieldModelAlloc(&partEnd, part->packetBufferSize * 2);
 #endif
     part->packets = nextFree;
     uOffset4 = (modelId % 4) * 64;
@@ -843,7 +853,11 @@ u8* FieldModelCreatePktsForPart(FieldModelPart* part, u8* nextFree, s32 relocate
             setPolyG4(polyG4);
         }
     }
+#ifdef PLATFORM_PSYZ
+    return partEnd;
+#else
     return nextFree + part->packetBufferSize * 2;
+#endif
 }
 
 void FieldModelLoadBsxTexToVram(FieldBsxTextures* textures) {
