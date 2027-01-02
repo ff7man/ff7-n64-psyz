@@ -2,6 +2,7 @@
 #include <dragonfs.h>
 #include <video.h>
 #include <h264.h>
+#include <mpeg1.h>
 #include <yuv.h>
 #include <wav64.h>
 #include <mixer.h>
@@ -208,6 +209,7 @@ static void EnsureDisplay(void) {
                    DEPTH_16_BPP, 3, GAMMA_NONE, FILTERS_RESAMPLE);
     rdpq_init();
     video_register_codec(&h264_codec);
+    video_register_codec(&mpeg1_codec);
     yuv_init();
     SoftwareRasterizer_Reset();
     Psyz_GpuRegisterCommandHandler(0xF0, N64_BgCacheCmdHandler, NULL);
@@ -3579,6 +3581,7 @@ static int s_movie_playing = 0;
 static uint64_t s_movie_start_us = 0;
 
 extern void N64_SetMovieCdVolScale(int vol_l, int vol_r);
+extern unsigned N64_AudioQueuedUs(void);
 
 int N64_MovieIsPlaying(void) {
     return s_movie_playing && s_movie_vid != NULL;
@@ -3698,9 +3701,15 @@ int N64_MovieOpen(int movie_id, int total_frames, int mode, int vol_l, int vol_r
     }
     SyncDisplayResolution();
 
-    char dfs_h264[32], rom_h264[36], dfs_wav[32], rom_wav[36], dfs_cam[32];
-    snprintf(dfs_h264, sizeof(dfs_h264), "/movie/m%03d.h264", movie_id);
-    int tfd = N64_DataOpen(dfs_h264);
+    char dfs_vid[32], dfs_wav[32], rom_wav[36], dfs_cam[32];
+    // MPEG-1 if the data has it: it decodes in less than half the time of H.264,
+    // which the long movies need to keep 15 fps.
+    snprintf(dfs_vid, sizeof(dfs_vid), "/movie/m%03d.m1v", movie_id);
+    int tfd = N64_DataOpen(dfs_vid);
+    if (tfd < 0) {
+        snprintf(dfs_vid, sizeof(dfs_vid), "/movie/m%03d.h264", movie_id);
+        tfd = N64_DataOpen(dfs_vid);
+    }
     if (tfd < 0) {
         INFOF("[N64-MOVIE] m%03d not in DFS, skipping", movie_id);
         return 0;
@@ -3712,11 +3721,10 @@ int N64_MovieOpen(int movie_id, int total_frames, int mode, int vol_l, int vol_r
     rspq_wait();
     N64_MovieArenaBegin(mode, movie_buf);
 
-    snprintf(rom_h264, sizeof(rom_h264), "/movie/m%03d.h264", movie_id);
-    s_movie_vid = video_open(N64_DataPath(rom_h264), &(video_parms_t){ .buffered_pics = 0 });
+    s_movie_vid = video_open(N64_DataPath(dfs_vid), &(video_parms_t){ .buffered_pics = 0 });
     if (!s_movie_vid) {
         N64_MovieArenaEnd();
-        WARNF("[N64-MOVIE] video_open failed for %s", rom_h264);
+        WARNF("[N64-MOVIE] video_open failed for %s", dfs_vid);
         return 0;
     }
     s_movie_info = video_get_info(s_movie_vid);
@@ -3844,6 +3852,9 @@ int N64_MovieStepAndBlit(void* cam_dst, u32* out_frame_count) {
         double apos = mixer_ch_get_pos(0);
         if (apos > 0.0) {
             elapsed_us = (uint64_t)(apos * 1000000.0 / 32000.0);
+            // apos is where the mixer has got to; the speaker is behind it
+            uint64_t ahead_us = N64_AudioQueuedUs();
+            elapsed_us = (elapsed_us > ahead_us) ? elapsed_us - ahead_us : 0;
         }
     }
     int target_frame = s_movie_base + 1 + (int)((elapsed_us * 15ULL) / 1000000ULL);
