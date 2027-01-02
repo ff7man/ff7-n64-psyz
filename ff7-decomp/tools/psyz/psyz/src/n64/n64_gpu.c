@@ -1571,7 +1571,123 @@ static inline void FlushAllBatches(void) {
     if (s_poly_batch_len) FlushPolyBatch();
 }
 
+static int Draw_PushPrim_Full(u_long* words, int max_len);
+#ifdef FF7_CHECK_FAST
+volatile uint32_t g_fast_checked, g_fast_bad;
+#endif
+
+// Opaque Gouraud polygons without a texture (codes 0x30/0x38) are about three quarters of a
+// battle frame's polygons. This queues exactly what Draw_PushPrim_Full would for them, without
+// the work only textured or blended polygons need. Returns 0 to fall back to the full path.
+static inline __attribute__((always_inline)) int PushShadedPoly(const u_long* words, int max_len) {
+    const int count = (words[0] & 0x08) ? 4 : 3;
+    const int used = count * 2;
+    const int base_x = s_draw_ofs_x - s_disp_x + s_x_pad;
+    const int base_y = s_draw_ofs_y - ActiveBufferBaseY();
+    // the offsets are limited so the results always fit the RSP's range without clamping
+    if (max_len < used || !s_display_enabled || !IsUnscaledWidthMode() || s_disp_h != 240 ||
+        (unsigned)(base_x + 1000) > 2000u || (unsigned)(base_y + 1000) > 2000u) {
+        return 0;
+    }
+    int px[4], py[4];
+    int x0, x1, y0, y1;
+    for (int i = 0; i < count; i++) {
+        const uint32_t xy = words[1 + i * 2];
+        const int x = (int32_t)(xy << 5) >> 21;
+        const int y = (int32_t)(xy << 21) >> 21;
+        px[i] = x;
+        py[i] = y;
+        if (i == 0) {
+            x0 = x1 = x;
+            y0 = y1 = y;
+        } else {
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    if (x1 - x0 > 1023 || y1 - y0 > 511) {
+        return used;
+    }
+    x0 += base_x;
+    x1 += base_x;
+    y0 += base_y;
+    y1 += base_y;
+    if (x1 <= 0 || x0 >= s_fb_w || y1 <= 0 || y0 >= 240) {
+        return used;
+    }
+
+    EnsureRdpAttached();
+    if (!s_cur_fb) return used;
+    if (s_sprt_batch_len) FlushSpriteBatch();
+    if (s_poly_batch_len >= POLY_BATCH_MAX) {
+        FlushPolyBatch();
+    }
+    N64PolyBatchEntry* p = &s_poly_batch[s_poly_batch_len++];
+    p->surf = NULL;
+    p->count = (uint8_t)count;
+    p->mode_key = 0;
+
+    // 16x16 screen cells covered; x1 and y1 are positive here
+    int c0 = x0 <= 0 ? 0 : (x0 >> 4);
+    int c1 = (x1 * 4 - 1) >> 6;
+    int r0 = y0 <= 0 ? 0 : (y0 >> 4);
+    int r1 = (y1 * 4 - 1) >> 6;
+    if (c0 > 24) c0 = 24;
+    if (c1 > 24) c1 = 24;
+    if (c1 < c0) c1 = c0;
+    if (r0 > 14) r0 = 14;
+    if (r1 > 14) r1 = 14;
+    if (r1 < r0) r1 = r0;
+    p->xmask = (2u << c1) - (1u << c0);
+    p->r0 = (uint8_t)r0;
+    p->r1 = (uint8_t)r1;
+
+    for (int i = 0; i < count; i++) {
+        p->x_q2[i] = (int16_t)((px[i] + base_x) << 2);
+        p->y_q2[i] = (int16_t)((py[i] + base_y) << 2);
+        p->st[i] = 0;
+        p->rgba[i] = words[i * 2] | 0xFFu;
+    }
+    return used;
+}
+
 static int Draw_PushPrim_Impl(u_long* words, int max_len) {
+    if (max_len > 0 && (words[0] & 0xF7) == 0x30) {
+#ifdef FF7_CHECK_FAST
+        const int len0 = s_poly_batch_len;
+        const int used = PushShadedPoly(words, max_len);
+        if (used) {
+            const int pushed = s_poly_batch_len != len0;
+            N64PolyBatchEntry a;
+            if (pushed) a = s_poly_batch[--s_poly_batch_len];
+            const int len1 = s_poly_batch_len;
+            const int used2 = Draw_PushPrim_Full(words, max_len);
+            const int pushed2 = s_poly_batch_len != len1;
+            int bad = used != used2 || pushed != pushed2;
+            if (!bad && pushed) {
+                const N64PolyBatchEntry* b = &s_poly_batch[s_poly_batch_len - 1];
+                bad = a.surf != b->surf || a.xmask != b->xmask || a.r0 != b->r0 || a.r1 != b->r1 ||
+                      a.count != b->count || a.mode_key != b->mode_key;
+                for (int i = 0; i < a.count; i++) {
+                    bad |= a.x_q2[i] != b->x_q2[i] || a.y_q2[i] != b->y_q2[i] ||
+                           a.rgba[i] != b->rgba[i] || a.st[i] != b->st[i];
+                }
+            }
+            g_fast_checked++;
+            g_fast_bad += bad;
+            return used2;
+        }
+#else
+        const int used = PushShadedPoly(words, max_len);
+        if (used) return used;
+#endif
+    }
+    return Draw_PushPrim_Full(words, max_len);
+}
+
+static int Draw_PushPrim_Full(u_long* words, int max_len) {
     if (max_len <= 0) return 0;
     int code = (int)(words[0] & 0xFF);
     int textured = (code & 0x04) != 0;
