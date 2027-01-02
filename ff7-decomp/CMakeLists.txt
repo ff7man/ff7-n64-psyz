@@ -59,7 +59,7 @@ foreach(name ${FF7_MAGIC_NATIVE_NAMES})
     list(APPEND FF7_PSYZ src/pc/magic/${name}.c)
 endforeach()
 if(N64)
-    list(APPEND FF7_PSYZ src/pc/magic.c src/pc/magic_files_n64.c src/pc/stubs_magic.c)
+    list(APPEND FF7_PSYZ src/pc/magic.c src/pc/magic_files_n64.c src/pc/stubs_magic.c src/pc/mini_ovl.c)
 else()
     list(APPEND FF7_PSYZ src/pc/magic.c src/pc/magic_files.c src/pc/stubs_magic.c)
 endif()
@@ -68,7 +68,7 @@ endif()
 # overlay that src/pc/mini/LIST names (tools/native/native-mini.py). A wrapper
 # includes the tools/str output of its file, so FF7_MINI is converted, not built.
 if(N64)
-    set(FF7_MINI_NATIVE_NAMES)
+    file(STRINGS src/pc/mini/LIST FF7_MINI_NATIVE_NAMES)
 else()
     file(STRINGS src/pc/mini/LIST FF7_MINI_NATIVE_NAMES)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/pc/mini/LIST)
@@ -290,6 +290,8 @@ function(ff7_configure target)
             "-L${N64_INST}/mips64-elf/lib"
             "-T${CMAKE_CURRENT_SOURCE_DIR}/../ff7_n64.ld"
             -Wl,--gc-sections
+            # the minigame overlays share their addresses (ff7_n64.ld)
+            -Wl,--no-check-sections
             -Wl,--wrap=__do_global_ctors
             -Wl,--wrap=malloc_uncached
             -Wl,--wrap=free_uncached

@@ -285,7 +285,7 @@ void HighwayDrawRoad(HighwayBuffer* db) {
         }
         rec = &g_HighwayRoad[idx];
         code = 0x80 - (cur->sz[0] >> 5);
-        code = code + (code << 8) + (code << 16) + 0x2C000000;
+        code = PS1_RGBA32(code + (code << 8) + (code << 16) + 0x2C000000);
         for (k = 0; k < rec->nodeCount; k++) {
             HighwayDrawNode(db, rec->nodes[k], 200, 0);
         }

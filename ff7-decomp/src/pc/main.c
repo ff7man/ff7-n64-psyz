@@ -12,13 +12,6 @@
 #include <debug.h>
 void N64_CdInit(void);
 u_long g_N64PsxScratchpad[256];
-s32 func_800A0448(void) { return 0; }
-s32 func_800B6B58(void) { return 0; }
-u16 MINI_Jet(void) { return 0; }
-s32 func_800A00BC(void) { return 0; }
-s32 MINI_Chocobo(void) { return 0; }
-s32 func_800A00D0(void) { return 0; }
-s32 func_800A0390(void) { return 0; }
 #else
 #include <sys/mman.h>
 #endif

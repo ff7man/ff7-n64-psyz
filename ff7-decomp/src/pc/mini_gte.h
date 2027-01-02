@@ -19,8 +19,9 @@
 
 // lwc2 of one SVECTOR into V<n>
 static inline void MiniGteLoadV(s32 n, const SVECTOR* v) {
-    Psyz_GteDataWrite(GTE_VXY0 + n * 2, ((const u32*)v)[0]);
-    Psyz_GteDataWrite(GTE_VZ0 + n * 2, ((const u32*)v)[1]);
+    // by member: a big-endian word holds vx in its high half
+    Psyz_GteDataWrite(GTE_VXY0 + n * 2, (u16)v->vx | ((u32)(u16)v->vy << 16));
+    Psyz_GteDataWrite(GTE_VZ0 + n * 2, (u16)v->vz);
 }
 
 // One depth-cued, gouraud triangle. It returns the next free primitive, or

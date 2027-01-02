@@ -135,6 +135,9 @@ void HighwayLoadAssets(void) {
     SystemLoadFileBySector(g_HighwayAssetFiles[2].loc, g_HighwayAssetFiles[2].len, (u_long*)0x80120000, NULL);
     while (SystemCdromReadChain())
         ;
+#ifdef N64
+    N64_HighwaySwapData(); // src/pc/mini_highway.c
+#endif
 }
 
 // Same as JetAudioFadeOut.
