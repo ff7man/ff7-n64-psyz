@@ -1585,6 +1585,27 @@ static int Draw_PushPrim_Full(u_long* words, int max_len);
 volatile uint32_t g_fast_checked, g_fast_bad;
 #endif
 
+#ifdef FF7_RSP_POLYS
+// Those polygons can go to the RSP whole (rsp_shpoly.S), which does the rest of
+// the work below and draws them at once, after any polygons still queued. Clear
+// the switch to use the CPU path.
+DEFINE_RSP_UCODE(rsp_shpoly);
+static uint32_t s_shpoly_ovl;
+volatile int g_n64_rsp_polys = 1;
+
+static inline __attribute__((always_inline)) void RspShadedPoly(const u_long* w, int quad, uint32_t offset) {
+    if (!s_shpoly_ovl) {
+        s_shpoly_ovl = rspq_overlay_register(&rsp_shpoly);
+    }
+    rdpq_tracking.autosync |= AUTOSYNC_PIPE;
+    if (quad) {
+        rspq_write(s_shpoly_ovl, 1, 0, offset, w[1], w[3], w[5], w[7], w[0], w[2], w[4], w[6]);
+    } else {
+        rspq_write(s_shpoly_ovl, 0, 0, offset, w[1], w[3], w[5], w[0], w[2], w[4]);
+    }
+}
+#endif
+
 // Opaque Gouraud polygons without a texture (codes 0x30/0x38) are about three quarters of a
 // battle frame's polygons. This queues exactly what Draw_PushPrim_Full would for them, without
 // the work only textured or blended polygons need. Returns 0 to fall back to the full path.
@@ -1598,6 +1619,18 @@ static inline __attribute__((always_inline)) int PushShadedPoly(const u_long* wo
         (unsigned)(base_x + 1000) > 2000u || (unsigned)(base_y + 1000) > 2000u) {
         return 0;
     }
+#if defined(FF7_RSP_POLYS) && !defined(FF7_CHECK_FAST)
+    if (g_n64_rsp_polys) {
+        EnsureRdpAttached();
+        if (!s_cur_fb) return used;
+        if (s_sprt_batch_len) FlushSpriteBatch();
+        if (s_poly_batch_len) FlushPolyBatch();
+        SetRdpStdModeCached(3, 0, false, 0);
+        RspShadedPoly(words, count == 4,
+                      ((uint32_t)(uint16_t)base_x << 16) | (uint16_t)base_y);
+        return used;
+    }
+#endif
     int px[4], py[4];
     int x0, x1, y0, y1;
     for (int i = 0; i < count; i++) {
