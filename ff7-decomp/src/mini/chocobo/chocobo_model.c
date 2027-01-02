@@ -6,6 +6,13 @@
 #include <psxsdk/inline_c.h>
 #include "sincos.h"
 
+// the low halfword of one of the words that gte_stlvnl stored at an s16 pointer
+#ifdef N64
+#define CHOCOBO_LO(out, i) ((out)[(i) + 1])
+#else
+#define CHOCOBO_LO(out, i) ((out)[i])
+#endif
+
 typedef struct {
     /* 0x0 */ s16 value;
     /* 0x2 */ u8 unk2[0x2];
@@ -742,16 +749,16 @@ void func_800AF9E4(ChocoboModel* model, s16 scale, s32 force) {
         gte_ldv0(in);
         gte_rt();
         gte_stlvnl(out);
-        values[i * 3].value = out[0];
-        values[i * 3 + 1].value = out[2];
-        values[i * 3 + 2].value = out[4];
+        values[i * 3].value = CHOCOBO_LO(out, 0);
+        values[i * 3 + 1].value = CHOCOBO_LO(out, 2);
+        values[i * 3 + 2].value = CHOCOBO_LO(out, 4);
     }
     for (i = n * 3; i < model->unk2; i++) {
         in->vx = values[i].value;
         gte_ldv0(in);
         gte_rt();
         gte_stlvnl(out);
-        values[i].value = out[0];
+        values[i].value = CHOCOBO_LO(out, 0);
     }
     anims = (ChocoboModelAnim*)(model->animOffset + (u_long)model->data);
     n = model->nAnims;
@@ -792,9 +799,9 @@ void ChocoboScalePartVerts(ChocoboModelPart* part, s16 scale, s32 force) {
         gte_ldv0(&verts[i]);
         gte_rt();
         gte_stlvnl(out);
-        verts[i].vx = out[0];
-        verts[i].vy = out[2];
-        verts[i].vz = out[4];
+        verts[i].vx = CHOCOBO_LO(out, 0);
+        verts[i].vy = CHOCOBO_LO(out, 2);
+        verts[i].vz = CHOCOBO_LO(out, 4);
     }
     part->verts->flags |= 1;
 }
@@ -843,16 +850,16 @@ void func_800AFDBC(ChocoboModelAnim* anim, s16 scale, s32 force) {
             gte_ldv0(in);
             gte_rt();
             gte_stlvnl(out);
-            values[i * 3] = out[0];
-            values[i * 3 + 1] = out[2];
-            values[i * 3 + 2] = out[4];
+            values[i * 3] = CHOCOBO_LO(out, 0);
+            values[i * 3 + 1] = CHOCOBO_LO(out, 2);
+            values[i * 3 + 2] = CHOCOBO_LO(out, 4);
         }
         for (i = nTriples * 3; i < nValues; i++) {
             in->vx = values[i];
             gte_ldv0(in);
             gte_rt();
             gte_stlvnl(out);
-            values[i] = out[0];
+            values[i] = CHOCOBO_LO(out, 0);
         }
     }
     n = anim->nExtra;
@@ -866,9 +873,9 @@ void func_800AFDBC(ChocoboModelAnim* anim, s16 scale, s32 force) {
         gte_ldv0(in);
         gte_rt();
         gte_stlvnl(out);
-        extra[0] = out[0];
-        extra[1] = out[2];
-        extra[2] = out[4];
+        extra[0] = CHOCOBO_LO(out, 0);
+        extra[1] = CHOCOBO_LO(out, 2);
+        extra[2] = CHOCOBO_LO(out, 4);
     }
     for (j = nTriples * 3; j < n; j++) {
         extra = (s16*)(anim->extraOffset + (u_long)anim->data);
@@ -877,7 +884,7 @@ void func_800AFDBC(ChocoboModelAnim* anim, s16 scale, s32 force) {
         gte_ldv0(in);
         gte_rt();
         gte_stlvnl(out);
-        extra[0] = out[0];
+        extra[0] = CHOCOBO_LO(out, 0);
     }
     *(s32*)anim->data = 1;
 }
@@ -935,8 +942,8 @@ void func_800B01B0(ChocoboModelPart* part, s16 r, s16 g, s16 b) {
     cr = r << 4;
     cg = g << 4;
     cb = b << 4;
-    if (*(s32*)0x1F800200 & 1) {
-        counts = *(u32*)&part->nGT4;
+    if (*(s32*)getScratchAddr(0x80) & 1) {
+        counts = PS1_RGBA32(*(u32*)&part->nGT4);
         n = counts & 0xFF;
         for (i = 0; i < n; i++, pkt += sizeof(POLY_GT4), poly += 0x18) {
             code = ((POLY_GT4*)pkt)->code;
@@ -975,7 +982,7 @@ void func_800B01B0(ChocoboModelPart* part, s16 r, s16 g, s16 b) {
             gte_strgb(&((POLY_FT3*)pkt)->r0);
             ((POLY_FT3*)pkt)->code = code;
         }
-        counts = *(u32*)&part->nF3;
+        counts = PS1_RGBA32(*(u32*)&part->nF3);
         n = counts & 0xFF;
         for (i = 0; i < n; i++, pkt += sizeof(POLY_F3), poly += 0x8) {
             code = ((POLY_F3*)pkt)->code;
@@ -1016,7 +1023,7 @@ void func_800B01B0(ChocoboModelPart* part, s16 r, s16 g, s16 b) {
         }
     } else {
         // Only relight packets that are linked into an ordering table.
-        counts = *(u32*)&part->nGT4;
+        counts = PS1_RGBA32(*(u32*)&part->nGT4);
         n = counts & 0xFF;
         for (i = 0; i < n; i++, pkt += sizeof(POLY_GT4), poly += 0x18) {
             if (MODEL_PRIM_LINKED(pkt)) {
@@ -1063,7 +1070,7 @@ void func_800B01B0(ChocoboModelPart* part, s16 r, s16 g, s16 b) {
                 ((POLY_FT3*)pkt)->code = code;
             }
         }
-        counts = *(u32*)&part->nF3;
+        counts = PS1_RGBA32(*(u32*)&part->nF3);
         n = counts & 0xFF;
         for (i = 0; i < n; i++, pkt += sizeof(POLY_F3), poly += 0x8) {
             if (MODEL_PRIM_LINKED(pkt)) {

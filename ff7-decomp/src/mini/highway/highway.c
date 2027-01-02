@@ -1,6 +1,10 @@
 //! PSYQ=3.3
 
 #include "highway_private.h"
+#ifdef N64
+// transforms without a call per vertex
+#include <psyz/gte_inline_n64.h>
+#endif
 
 enum HighwayLba {
     LBA_MINI_H_TEX = 1985,   // MINI/H_TEX.BIN

@@ -6,6 +6,9 @@
 #include "mini/highway.h"
 #include "../mini/highway/highway_private.h"
 #include "mini_gte.h"
+#ifdef N64
+#include "mini_gte_fast.h"
+#endif
 
 extern s16 D_800B43C8[][2];
 
@@ -15,10 +18,20 @@ POLY_G3* func_800B3BFC(JetModelDrawArgs* args) {
     POLY_G3* prim = args->prim;
     s32 n = args->model->triCount;
 
+#ifdef N64
+    MiniXform x;
+
+    MiniXformLoad(&x);
+    do {
+        prim = MiniFastDrawG3(&x, tri, prim, args->ot, 0, 0x1000);
+        tri++;
+    } while (--n != 0);
+#else
     do {
         prim = MiniGteDrawG3(tri, prim, args->ot, 0, 0x1000);
         tri++;
     } while (--n != 0);
+#endif
     return prim;
 }
 
@@ -61,6 +74,33 @@ static POLY_FT3* HighwayDrawQuadTri(JetQuad* quad, POLY_FT3* prim, OT_TYPE* ot, 
     u32* words = (u32*)quad;
     s32 otz;
 
+#ifdef N64
+    MiniXform x;
+    MiniVtx a;
+    MiniVtx b;
+    MiniVtx c;
+
+    MiniXformLoad(&x);
+    MiniRtp(&x, (SVECTOR*)&words[0], &a);
+    MiniRtp(&x, (SVECTOR*)&words[2], &b);
+    MiniRtp(&x, (SVECTOR*)&words[4], &c);
+    if (MiniNclip(&a, &b, &c) < 0) {
+        return prim;
+    }
+    otz = 0;
+    if (depth) {
+        otz = MiniAvsz3(&x, &a, &b, &c);
+        if (otz <= 0) {
+            return prim;
+        }
+    }
+    prim->x0 = a.sx;
+    prim->y0 = a.sy;
+    prim->x1 = b.sx;
+    prim->y1 = b.sy;
+    prim->x2 = c.sx;
+    prim->y2 = c.sy;
+#else
     MiniGteLoadV(0, (SVECTOR*)&words[0]);
     MiniGteLoadV(1, (SVECTOR*)&words[2]);
     MiniGteLoadV(2, (SVECTOR*)&words[4]);
@@ -80,6 +120,7 @@ static POLY_FT3* HighwayDrawQuadTri(JetQuad* quad, POLY_FT3* prim, OT_TYPE* ot, 
     *(u32*)&prim->x0 = Psyz_GteDataRead(GTE_SXY0);
     *(u32*)&prim->x1 = Psyz_GteDataRead(GTE_SXY1);
     *(u32*)&prim->x2 = Psyz_GteDataRead(GTE_SXY2);
+#endif
     *(u32*)&prim->r0 = PS1_RGBA32(0x26808080);
     *(u32*)&prim->u0 = words[7];
     *(u32*)&prim->u1 = words[8];
