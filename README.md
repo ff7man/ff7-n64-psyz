@@ -25,6 +25,7 @@ Chrono64's build avoided removing graphics and overhauling menus and uses a sing
 
 ## Current State
 
+### Video is out of date, battles have gotten way better with optimizations
 https://github.com/user-attachments/assets/e5c1f9ec-ca1a-4939-b283-ecc5ad27b2b4
 
 - Boots through the intro screens into the game; Start skips the opening movie.
