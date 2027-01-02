@@ -201,7 +201,62 @@ static u8 s_FieldModelArea[0x190000] __attribute__((aligned(16)));
 #endif
 static u32 s_FieldModelRoom;
 
+#ifdef N64
+// A native primitive is larger, and some fields' matrices and packets end past
+// the area (up to 577 KB, BLACKBG2; MDS7, field 151, takes 433 KB). The rest
+// goes to the world map's other model buffer, which the field does not use.
+// Battle writes over it and the field loads its models again afterwards. A
+// field's movie takes what is left of it (N64_MovieArenaBegin).
+extern u8 g_WmSetModelPackets[(0x8013A7CC - 0x80117000) * 5 / 4];
+static u32 s_FieldModelSpill;
+
+// with room for the splash packets that follow (NativeFieldModelScratch)
+u32 NativeFieldModelSpillUsed(void) { return s_FieldModelSpill ? s_FieldModelSpill + 0x4000 : 0; }
+#endif
+
+// Room for a model's matrices or a part's packets: at *nextFree, which moves
+// past it, or in the spill buffer when the area is full.
+u8* NativeFieldModelAlloc(u8** nextFree, u32 size) {
+    u8* p = *nextFree;
+
+#ifdef N64
+    if (p + size > s_FieldModelArea + sizeof(s_FieldModelArea)) {
+        p = g_WmSetModelPackets + s_FieldModelSpill;
+        s_FieldModelSpill += (size + 7) & ~7;
+        if (s_FieldModelSpill > sizeof(g_WmSetModelPackets)) {
+            ERRORF("field %d: the models need %u bytes past the native area", g_FieldCurrentMap, s_FieldModelSpill);
+            abort();
+        }
+        return p;
+    }
+#endif
+    *nextFree = p + size;
+    return p;
+}
+
+// The end of the model file's workspace counts PS1 primitives. The native
+// packets can end past it. Returns the end of what the models use in the area.
+u8* NativeFieldModelEnd(u8* workspaceEnd, u8* nextFree) {
+    if (workspaceEnd < nextFree || workspaceEnd > s_FieldModelArea + sizeof(s_FieldModelArea)) {
+        return nextFree;
+    }
+    return workspaceEnd;
+}
+
+// Where KawaiInitSplashPkts builds its packets: after everything else.
+u8* NativeFieldModelScratch(u8* end) {
+#ifdef N64
+    if (s_FieldModelSpill) {
+        return g_WmSetModelPackets + s_FieldModelSpill;
+    }
+#endif
+    return end;
+}
+
 u8* NativeFieldModelArea(u8* ps1Start) {
+#ifdef N64
+    s_FieldModelSpill = 0;
+#endif
     s_FieldModelRoom = (u32)((uintptr_t)FIELD_LOAD_BUFFER - (uintptr_t)ps1Start);
     return s_FieldModelArea;
 }

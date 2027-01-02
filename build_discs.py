@@ -42,6 +42,23 @@ def convert_file(job):
         f.write(conv)
 
 
+def encode_mpeg1(key):
+    """MPEG-1 video for a movie too heavy to decode as H.264 at 15 fps.
+
+    -strict -1 lets ffmpeg write 15 fps, which MPEG-1 has no code for; the player
+    takes the frame rate from the game.
+    """
+    src = os.path.join(WORK, "mv", key)
+    out = os.path.join(WORK, "enc")
+    m1v = os.path.join(out, key + ".m1v")
+    if not os.path.exists(m1v):
+        subprocess.run([os.path.join(BIN, "videoconv64"), "--no-progress", "--no-audio", "-c", "mpeg1", "-q", "40",
+                        "-r", "15", "-w", "320", "--profile", "none", "--ffmpeg-opts", "-strict -1",
+                        "-o", out, src + ".mkv"],
+                       check=True, env=dict(os.environ, N64_INST=N64_INST), capture_output=True)
+    return m1v
+
+
 def encode_movie(key):
     """Encoder settings of the "h264-small" profile of the pepasoft FF7 N64 builder."""
     src = os.path.join(WORK, "mv", key)
@@ -78,12 +95,18 @@ def main():
         list(ex.map(encode_movie, [k for k in keys if k not in reuse]))
     print("movies:", len(keys) - len(reuse), "encoded,", len(reuse), "reused", flush=True)
 
+    # The opening movie (disc 1, id 53) also gets an MPEG-1 stream, which the
+    # player prefers to the H.264 one.
+    mpeg1 = {k: encode_mpeg1(k) for k in [info["movies"]["1"]["53"]]}
+
     for d, ids in info["movies"].items():
         d = int(d)
         mdir = os.path.join(root(d), "movie")
         os.makedirs(mdir, exist_ok=True)
         for i, key in ids.items():
             name = os.path.join(mdir, "m%03d" % int(i))
+            if key in mpeg1:
+                shutil.copyfile(mpeg1[key], name + ".m1v")
             if key in reuse:
                 for ext in (".h264", ".wav64", ".cam", "t.h264", "t.cam"):
                     src = os.path.join(old, "m%03d%s" % (reuse[key], ext))
