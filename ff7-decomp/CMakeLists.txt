@@ -69,6 +69,8 @@ endif()
 # includes the tools/str output of its file, so FF7_MINI is converted, not built.
 if(N64)
     file(STRINGS src/pc/mini/LIST FF7_MINI_NATIVE_NAMES)
+    # Fort Condor does not fit the overlay region (90 KB too large): a stub
+    list(REMOVE_ITEM FF7_MINI_NATIVE_NAMES condor)
 else()
     file(STRINGS src/pc/mini/LIST FF7_MINI_NATIVE_NAMES)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/pc/mini/LIST)

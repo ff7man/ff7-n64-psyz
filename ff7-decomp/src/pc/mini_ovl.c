@@ -32,7 +32,12 @@ static __attribute__((constructor)) void ClearRegion(void) {
 
 void NativeMiniLoad(int id) {
     size_t size = s_Ovl[id].dataEnd - s_Ovl[id].start;
-    int fd = dfs_open(s_Ovl[id].path);
+    int fd;
+
+    if (!size) {
+        return; // not built (CMakeLists.txt)
+    }
+    fd = dfs_open(s_Ovl[id].path);
 
     N64_MovieStop(0); // a movie's decoder keeps its memory in the region
     rspq_wait(); // the RDP may still be reading primitives or textures from it

@@ -12,6 +12,8 @@
 #include <debug.h>
 void N64_CdInit(void);
 u_long g_N64PsxScratchpad[256];
+// Fort Condor is left out (CMakeLists.txt): the game goes straight back
+s32 func_800B6B58(void) { return 0; }
 #else
 #include <sys/mman.h>
 #endif
