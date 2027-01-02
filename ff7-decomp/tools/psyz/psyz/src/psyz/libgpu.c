@@ -86,6 +86,9 @@ static void DispatchPackets(u_long* buf, int len) {
             int looks_like_gp0_reg =
                 (len - i == 2 && (buf[i + 1] == 0 || (next_code >= 0xE1 && next_code <= 0xE6))) ||
                 (next_code >= 0xE1 && next_code <= 0xE6) ||
+                // a DR_MODE merged with a primitive: its texture page can
+                // look like a polygon code in the low byte (0xE1000028)
+                (code == 0xE1 && (buf[i] & 0x00FFF800) == 0 && buf[i + 1] == 0) ||
                 (next_code == 0x02 && !whole_poly);
             if (!looks_like_gp0_reg) {
                 i += Draw_PushPrim(&buf[i], len - i) - 1;

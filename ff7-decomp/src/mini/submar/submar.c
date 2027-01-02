@@ -385,6 +385,50 @@ extern SPRT D_800ADF14;
 extern SPRT D_800AE284[6];
 
 extern s16 LIBGTE_CSTBL_rcossin_tbl[];
+#ifdef N64
+void N64_SubmarSwapLevel(void* level);
+void N64_SubmarSwapTim(u32* tim);
+// one PS1 word of the sine table: sine in the low half, cosine in the high
+#define SUBMAR_SINCOS(i)                                                       \
+    ((u16)LIBGTE_CSTBL_rcossin_tbl[(i) * 2] |                                  \
+     ((u32)(u16)LIBGTE_CSTBL_rcossin_tbl[(i) * 2 + 1] << 16))
+#else
+#define SUBMAR_SINCOS(i) (((s32*)LIBGTE_CSTBL_rcossin_tbl)[i])
+#endif
+
+// The game builds colour words and pairs of halfwords with shifts, which
+// assumes the PS1's byte order. On the N64 these give the word that has the
+// same bytes (words copied from memory to memory need nothing).
+#ifdef N64
+#define SUBMAR_COLOR(x) PS1_RGBA32(x)                   // code and b, g, r to memory order
+#define SUBMAR_RGB(c) ((c) & 0xFFFFFF00)                // a memory colour word without its code
+#define SUBMAR_PAIR(x) (((u32)(x) << 16) | ((u32)(x) >> 16)) // first member in the low half <-> in memory
+#define SUBMAR_FIRST(w) ((s16)((u32)(w) >> 16))         // first member of a pair read as a word
+#else
+#define SUBMAR_COLOR(x) (x)
+#define SUBMAR_RGB(c) (((c) << 8) >> 8)
+#define SUBMAR_PAIR(x) (x)
+#define SUBMAR_FIRST(w) ((s16)(w))
+#endif
+
+// Screen XY words as the GTE gives them: on the N64 x is the high half
+#ifdef N64
+#define SUBMAR_SXY_X(w) ((s16)((u32)(w) >> 16))
+#define SUBMAR_SXY_Y(w) ((s16)(w))
+#define SUBMAR_SXY_RIGHT2(w) ((u32)(w) + 0x20000)
+// gte_ldvertex_lw reads the words of an SVECTOR
+#undef gte_ldvertex_lw
+#define gte_ldvertex_lw(n, z, base, offset)                                    \
+    do {                                                                       \
+        const u32* v_ = (const u32*)((const u8*)(base) + (offset));            \
+        Psyz_GteDataWrite(n, SUBMAR_PAIR(v_[0]));                              \
+        Psyz_GteDataWrite(z, v_[1] >> 16);                                     \
+    } while (0)
+#else
+#define SUBMAR_SXY_X(w) ((s16)(w))
+#define SUBMAR_SXY_Y(w) ((w) >> 16)
+#define SUBMAR_SXY_RIGHT2(w) ((((u32)(w) >> 16) << 16) | (((s16)(w) + 2) & 0xFFFF))
+#endif
 extern SubmarFile D_800AD330[4];
 extern s32 D_800AD350[12]; // sector and size of the six level files
 extern s32 D_800AD3B4;
@@ -1035,6 +1079,9 @@ void func_800A1444(u_long* tim, SubmarTexture* tex) {
     RECT rect;
     s32 mode;
 
+#ifdef N64
+    N64_SubmarSwapTim((u32*)tim);
+#endif
     if (*(u16*)tim != 0x10) {
         return;
     }
@@ -1093,6 +1140,11 @@ void func_800A16BC(u8 level) {
         while (SystemCdromReadChain() != 0) {
         }
     }
+#ifdef N64
+    if (level < 6) {
+        N64_SubmarSwapLevel(&D_800B0E5C);
+    }
+#endif
     func_800A4B50(D_800B265C);
     func_800A4BBC(D_800B0E5C.objs);
     unk1008 = D_800B0E5C.unk1008;
@@ -1243,7 +1295,7 @@ void func_800A1DA0(SVECTOR* rot, MATRIX* m) {
     s32 cosZ;
     s32 sinZ;
 
-    x = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(rot->vx + 0x1000) & 0xFFF];
+    x = SUBMAR_SINCOS((rot->vx + 0x1000) & 0xFFF);
     cosX = (u32)x >> 16;
     sinX = x & 0xFFFF;
     gte_ldR11R12(0x1000);
@@ -1253,7 +1305,7 @@ void func_800A1DA0(SVECTOR* rot, MATRIX* m) {
     x = sinX << 16;
     gte_ldR31R32(x);
     gte_ldR33(cosX);
-    y = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(rot->vy + 0x1000) & 0xFFF];
+    y = SUBMAR_SINCOS((rot->vy + 0x1000) & 0xFFF);
     cosY = (u32)y >> 16;
     sinY = y & 0xFFFF;
     y = -sinY;
@@ -1266,7 +1318,7 @@ void func_800A1DA0(SVECTOR* rot, MATRIX* m) {
     gte_stIR_cmd_ldV(0x4A48E012, 0, 1);
     gte_stIR_cmd_ldV(0x4A496012, 2, 3);
     gte_stIR_ldV(4, 5);
-    z = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(rot->vz + 0x1000) & 0xFFF];
+    z = SUBMAR_SINCOS((rot->vz + 0x1000) & 0xFFF);
     cosZ = (u32)z >> 16;
     sinZ = z & 0xFFFF;
     z = (-sinZ << 16) | cosZ;
@@ -1324,7 +1376,7 @@ u8* func_800A1F9C(void) {
     // Pinned coordinate base.
     GTE_WORK_LOCAL(u32*, coordinates, 13);
 
-    setup->command = 0x2A000000;
+    setup->command = SUBMAR_COLOR(0x2A000000);
 #ifdef PLATFORM_PSYZ
     setup->ot = (u32)D_801B730C[D_800AD3B8]; // an OT_TYPE is larger natively
 #else
@@ -1340,7 +1392,7 @@ u8* func_800A1F9C(void) {
     for (i = 0; i < 17; i++) {
         setup->palette[i] = D_800AD890[i];
     }
-    *(s32*)&setup->normal.vx = 0x10000000;
+    *(s32*)&setup->normal.vx = SUBMAR_PAIR(0x10000000);
     *(s32*)&setup->normal.vz = 0;
     centerRow = (0x800 - D_800AE8D0.unk88.vz) / 64;
     centerColumn = (D_800AE8D0.unk88.vx + 0x800) / 64;
@@ -1710,7 +1762,7 @@ u8* func_800A1F9C(void) {
                                 __asm__("" : "=r"(work) : "0"(work));
                                 clip = (u16)work->z;
                                 *(s32*)&work->normal.vx = 0;
-                                *(s32*)&work->normal.vz = 0x1000;
+                                *(s32*)&work->normal.vz = SUBMAR_PAIR(0x1000);
                                 work->drawSide = 1;
                                 flags = result + 64;
                                 clip -= 64;
@@ -1729,7 +1781,7 @@ u8* func_800A1F9C(void) {
                                 if (faceTop <= (u16)work->cell.height) {
                                     break;
                                 }
-                                *(s32*)&work->normal.vz = 0xF000;
+                                *(s32*)&work->normal.vz = SUBMAR_PAIR(0xF000);
                                 // Preserve the coordinate/store order.
                                 __asm__("" : "=r"(work) : "0"(work));
                                 result = (u16)work->x;
@@ -1758,7 +1810,7 @@ u8* func_800A1F9C(void) {
                                 // Preserve the coordinate/store order.
                                 __asm__("" : "=r"(work) : "0"(work));
                                 clip = (u16)work->x;
-                                *(s32*)&work->normal.vx = 0x1000;
+                                *(s32*)&work->normal.vx = SUBMAR_PAIR(0x1000);
                                 *(s32*)&work->normal.vz = 0;
                                 work->drawSide = 1;
                                 flags = result - 64;
@@ -1777,7 +1829,7 @@ u8* func_800A1F9C(void) {
                                 if (faceTop <= (u16)work->cell.height) {
                                     break;
                                 }
-                                *(s32*)&work->normal.vx = 0xF000;
+                                *(s32*)&work->normal.vx = SUBMAR_PAIR(0xF000);
                                 // Preserve the coordinate/store order.
                                 __asm__("" : "=r"(work) : "0"(work));
                                 result = (u16)work->x;
@@ -2974,12 +3026,12 @@ void func_800A4624(void) {
                     }
                     if (height != y) {
                         color |= 0x4A000000;
-                        *(u32*)&prim->r0 = color;
+                        *(u32*)&prim->r0 = SUBMAR_COLOR(color);
                         color = 0x55555555;
                         prim->pad = color;
                     } else {
                         color |= 0x42000000;
-                        *(u32*)&prim->r0 = color;
+                        *(u32*)&prim->r0 = SUBMAR_COLOR(color);
                     }
                     gte_readflg(flag);
                     if (flag >= 0) {
@@ -2987,7 +3039,7 @@ void func_800A4624(void) {
                             gte_stsxy0_line(prim);
                             gte_readSXY1(z0);
                             *(u32*)&prim->x1 = z0;
-                            z0 = (((u32)z0 >> 16) << 16) | (((s16)z0 + 2) & 0xFFFF);
+                            z0 = SUBMAR_SXY_RIGHT2(z0);
                             *(u32*)&prim->x2 = z0;
                             gte_stSZ1(z0);
                             gte_readSZ2(z1);
@@ -3076,8 +3128,8 @@ void func_800A4914(void) {
             val |= 0x4A000000;
 #ifdef PLATFORM_PSYZ
             // the colour and end words of this line and the next, by member
-            *(u32*)&line[0].r0 = val;
-            *(u32*)&line[1].r0 = val;
+            *(u32*)&line[0].r0 = SUBMAR_COLOR(val);
+            *(u32*)&line[1].r0 = SUBMAR_COLOR(val);
             line[0].pad = 0x55555555;
             line[1].pad = 0x55555555;
 #else
@@ -3089,8 +3141,8 @@ void func_800A4914(void) {
             gte_readflg(flag);
             if (flag >= 0) {
                 gte_readSXY2(val);
-                x = (s16)val;
-                y = val >> 16;
+                x = SUBMAR_SXY_X(val);
+                y = SUBMAR_SXY_Y(val);
                 size = obj->unk40 / 64;
                 if (size >= 8) {
                     size = 7;
@@ -3483,8 +3535,8 @@ void func_800A63E4(s32 arg0) {
         first = 0x64202020;
         second = 0x64808080;
     }
-    *(u32*)&D_800AE360[5].r0 = first;
-    *(u32*)&D_800AE360[7].r0 = second;
+    *(u32*)&D_800AE360[5].r0 = SUBMAR_COLOR(first);
+    *(u32*)&D_800AE360[7].r0 = SUBMAR_COLOR(second);
 }
 
 void func_800A6420(s32 slot, s32 arg1) {
@@ -3676,8 +3728,8 @@ void func_800A6778(void) {
         speed = 0x64606060;
     }
     angle /= 16;
-    *(u32*)&D_800ADB6C[0].r0 = speed;
-    *(u32*)&D_800ADB6C[3].r0 = heading;
+    *(u32*)&D_800ADB6C[0].r0 = SUBMAR_COLOR(speed);
+    *(u32*)&D_800ADB6C[3].r0 = SUBMAR_COLOR(heading);
     D_800ADB6C[3].y0 = -0x30 - angle;
     health = D_800AE8D0.unk10;
     if (health < 0) {
@@ -3692,8 +3744,8 @@ void func_800A6778(void) {
     D_800ADCC0.poly.x3 = position;
     value = health * 255 / 0x4000;
     value = (value << 8) | (0xFF - value);
-    *(u32*)&D_800ADCC0.poly.r1 = value;
-    *(u32*)&D_800ADCC0.poly.r3 = value;
+    *(u32*)&D_800ADCC0.poly.r1 = SUBMAR_COLOR(value);
+    *(u32*)&D_800ADCC0.poly.r3 = SUBMAR_COLOR(value);
 
     value = D_800AD948.tick + 1;
     frame = D_800AD948.frame;
@@ -3792,7 +3844,7 @@ void func_800A6778(void) {
             color = 0x66FFFFFF;
             tile = 0x10;
         }
-        *(u32*)&D_800ADE74[i + 4].r0 = color;
+        *(u32*)&D_800ADE74[i + 4].r0 = SUBMAR_COLOR(color);
         D_800ADE74[i + 4].v0 = tile;
     }
     tick = D_800AD38C.unk1C;
@@ -3877,7 +3929,7 @@ void func_800A71B4(void) {
                 if (value < 0) {
                     value = -value;
                 }
-                value = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(value / 4) & 0xFFF];
+                value = SUBMAR_SINCOS((value / 4) & 0xFFF);
                 value >>= 17;
                 if (obj->unk5C < 0) {
                     value = -value;
@@ -3958,7 +4010,7 @@ void func_800A7468(void) {
                 if (value < 0) {
                     value = -value;
                 }
-                value = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(value / 4) & 0xFFF];
+                value = SUBMAR_SINCOS((value / 4) & 0xFFF);
                 value >>= 17;
                 if (obj->unk48 < 0) {
                     value = -value;
@@ -4377,7 +4429,7 @@ void func_800A8124(SVECTOR* angle, u8* out) {
     GTE_WORK_LOCAL(u32, c, 13);
     GTE_WORK_LOCAL(u32, s, 14);
 
-    x = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vx + 0x1000) & 0xFFF];
+    x = SUBMAR_SINCOS((angle->vx + 0x1000) & 0xFFF);
     c = (u32)x >> 16;
     s = x & 0xFFFF;
     x = 0x1000;
@@ -4388,7 +4440,7 @@ void func_800A8124(SVECTOR* angle, u8* out) {
     x = s << 16;
     gte_ldR31R32(x);
     gte_ldR33(c);
-    x = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vz + 0x1000) & 0xFFF];
+    x = SUBMAR_SINCOS((angle->vz + 0x1000) & 0xFFF);
     c = (u32)x >> 16;
     s = x & 0xFFFF;
     x = c | (s << 16);
@@ -4406,7 +4458,7 @@ void func_800A8124(SVECTOR* angle, u8* out) {
     gte_stIR_cmd_ldV(0x4A48E012, 0, 1);
     gte_stIR_cmd_ldV(0x4A496012, 2, 3);
     gte_stIR_ldV(4, 5);
-    x = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vy + 0x1000) & 0xFFF];
+    x = SUBMAR_SINCOS((angle->vy + 0x1000) & 0xFFF);
     c = (u32)x >> 16;
     s = x & 0xFFFF;
     gte_ldR11R12(c);
@@ -4438,10 +4490,10 @@ void func_800A832C(void) {
     s32 state, remaining, entry;
     SubmarCell* cell;
     func_800A8124(&D_800AE8D0.unk14, &D_800AE8D0.unk1C);
-    pitch = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(D_800AE8D0.unk5C.vx + 0x1000) & 0xFFF];
+    pitch = SUBMAR_SINCOS((D_800AE8D0.unk5C.vx + 0x1000) & 0xFFF);
     sinX = pitch & 0xFFFF;
     cosX = pitch >> 16;
-    pitch = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(D_800AE8D0.unk5C.vy + 0x1000) & 0xFFF];
+    pitch = SUBMAR_SINCOS((D_800AE8D0.unk5C.vy + 0x1000) & 0xFFF);
     sinY = pitch;
     cosY = (s32)pitch >> 16;
     forwardX = cosX * sinY;
@@ -4887,7 +4939,7 @@ void func_800A9130(void) {
             gte_rtpt();
             if (height != y) {
                 color = (((height / 4) << 8) & 0xFF00) | 0x4A000000;
-                *(u32*)&prim->r0 = color;
+                *(u32*)&prim->r0 = SUBMAR_COLOR(color);
                 color = 0x55555555;
                 prim->pad = color;
                 gte_readflg(flag);
@@ -4895,7 +4947,7 @@ void func_800A9130(void) {
                     gte_stsxy0_line(prim);
                     gte_readSXY1(z0);
                     *(u32*)&prim->x1 = z0;
-                    z0 = (((u32)z0 >> 16) << 16) | (((s16)z0 + 2) & 0xFFFF);
+                    z0 = SUBMAR_SXY_RIGHT2(z0);
                     *(u32*)&prim->x2 = z0;
                     gte_stSZ1(z0);
                     gte_readSZ2(z1);
@@ -4915,7 +4967,7 @@ void func_800A9130(void) {
                     prim++;
                 }
             } else {
-                *(u32*)&prim->r0 = (((height / 4) << 8) & 0xFF00) | 0x42000000;
+                *(u32*)&prim->r0 = SUBMAR_COLOR((((height / 4) << 8) & 0xFF00) | 0x42000000);
                 gte_readflg(flag);
                 if (flag >= 0) {
                     gte_stsxy01_line(prim);
@@ -5171,7 +5223,7 @@ void func_800A9AD4(SVECTOR* angle, u8* out) {
     s32 cosZ;
     s32 sinZ;
 
-    x = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vx + 0x1000) & 0xFFF];
+    x = SUBMAR_SINCOS((angle->vx + 0x1000) & 0xFFF);
     gte_ldctl0(1);
     cosX = (u32)x >> 16;
     sinX = x & 0xFFFF;
@@ -5181,7 +5233,7 @@ void func_800A9AD4(SVECTOR* angle, u8* out) {
     x = sinX << 16;
     gte_ldR31R32(x);
     gte_ldR33(cosX);
-    z = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vz + 0x1000) & 0xFFF];
+    z = SUBMAR_SINCOS((angle->vz + 0x1000) & 0xFFF);
     gte_lddat0(1);
     cosZ = (u32)z >> 16;
     sinZ = z & 0xFFFF;
@@ -5198,7 +5250,7 @@ void func_800A9AD4(SVECTOR* angle, u8* out) {
     gte_stIR_cmd_b_ldV(0x4A496012, 2, 3);
     gte_stIR_ldV(4, 5);
     one = 0x1000;
-    y = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vy + 0x1000) & 0xFFF];
+    y = SUBMAR_SINCOS((angle->vy + 0x1000) & 0xFFF);
     sinY = y & 0xFFFF;
     cosY = (u32)y >> 16;
     gte_ldR11R12(cosY);
@@ -5642,7 +5694,7 @@ static inline void SubmarTrailQuad(SubmarTrailWork* work, s32 a, s32 b, s32 c, s
     color = colors[k] | work->code;
     *(s32*)&prim->x0 = xy0;
     *(s32*)&prim->x1 = xy1;
-    *(u32*)&prim->r0 = color;
+    *(u32*)&prim->r0 = SUBMAR_COLOR(color);
     *(u32*)&prim->r1 = color;
     color = colors[k + 1];
     xy0 = work->sxy[c];
@@ -5696,7 +5748,7 @@ void func_800AA714(void) {
     SVECTOR* vertices6;
     u32 length;
 
-    work->code = 0x3A000000;
+    work->code = SUBMAR_COLOR(0x3A000000);
     work->prim = D_801BFA18[D_800AD3B8];
     work->ot = D_801B730C[D_800AD3B8];
     src = D_800AE994;
@@ -6106,7 +6158,7 @@ void func_800AB518(void) {
     }
     src = D_800AEA20;
     dst = (u32*)work->verts;
-    work->code = 0x22000000;
+    work->code = SUBMAR_COLOR(0x22000000);
     for (i = 0; i < 12; i++) {
         *dst++ = *src++;
     }
@@ -6233,7 +6285,7 @@ inline void func_800ABA8C(SVECTOR* angle, MATRIX* m) {
     s32 cosZ;
     s32 sinZ;
 
-    x = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vx + 0x1000) & 0xFFF];
+    x = SUBMAR_SINCOS((angle->vx + 0x1000) & 0xFFF);
     cosX = (u32)x >> 16;
     sinX = x & 0xFFFF;
     gte_ldR11R12(0x1000);
@@ -6243,7 +6295,7 @@ inline void func_800ABA8C(SVECTOR* angle, MATRIX* m) {
     x = sinX << 16;
     gte_ldR31R32(x);
     gte_ldR33(cosX);
-    z = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vz + 0x1000) & 0xFFF];
+    z = SUBMAR_SINCOS((angle->vz + 0x1000) & 0xFFF);
     sinZ = z & 0xFFFF;
     cosZ = (u32)z >> 16;
     z = cosZ | (sinZ << 16);
@@ -6259,7 +6311,7 @@ inline void func_800ABA8C(SVECTOR* angle, MATRIX* m) {
     gte_stIR_cmd_ldV(0x4A48E012, 0, 1);
     gte_stIR_cmd_ldV(0x4A496012, 2, 3);
     gte_stIR_ldV(4, 5);
-    y = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vy + 0x1000) & 0xFFF];
+    y = SUBMAR_SINCOS((angle->vy + 0x1000) & 0xFFF);
     sinY = y & 0xFFFF;
     cosY = y >>= 16;
     gte_ldR11R12(cosY);
@@ -6311,7 +6363,7 @@ static inline void SubmarModelRotation(SVECTOR* angle, MATRIX* m) {
     s32 cosZ;
     s32 sinZ;
 
-    x = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vx + 0x1000) & 0xFFF];
+    x = SUBMAR_SINCOS((angle->vx + 0x1000) & 0xFFF);
     cosX = (u32)x >> 16;
     sinX = x & 0xFFFF;
     gte_ldR11R12(0x1000);
@@ -6321,7 +6373,7 @@ static inline void SubmarModelRotation(SVECTOR* angle, MATRIX* m) {
     x = sinX << 16;
     gte_ldR31R32(x);
     gte_ldR33(cosX);
-    z = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vz + 0x1000) & 0xFFF];
+    z = SUBMAR_SINCOS((angle->vz + 0x1000) & 0xFFF);
     sinZ = z & 0xFFFF;
     cosZ = (u32)z >> 16;
     z = cosZ | (sinZ << 16);
@@ -6337,7 +6389,7 @@ static inline void SubmarModelRotation(SVECTOR* angle, MATRIX* m) {
     gte_stIR_cmd_ldV(0x4A48E012, 0, 1);
     gte_stIR_cmd_ldV(0x4A496012, 2, 3);
     gte_stIR_ldV(4, 5);
-    y = ((s32*)LIBGTE_CSTBL_rcossin_tbl)[(angle->vy + 0x1000) & 0xFFF];
+    y = SUBMAR_SINCOS((angle->vy + 0x1000) & 0xFFF);
     sinY = y & 0xFFFF;
     cosY = (u32)y >> 16;
     gte_ldR11R12(cosY);
@@ -6391,7 +6443,7 @@ u8* func_800ABD4C(u8* arg0, u8* arg1) {
     work->faces = model->faces;
     work->colors = model->colors;
     work->count = model->count;
-    work->code = 0x30000000;
+    work->code = SUBMAR_COLOR(0x30000000);
     firstFace = work->faces[0];
     component = work->verts[firstFace & 0xFF].vy;
     firstZ = work->verts[firstFace & 0xFF].vz;
@@ -6515,9 +6567,9 @@ void func_800ACA40(SubmarVertex* a, SubmarVertex* b, SubmarVertex* c);
                 second = *(s32*)&w->v[3].pos;                                                                          \
             } while (0);                                                                                               \
             *(s32*)&w->v[0].pos = first;                                                                               \
-            leftX = (s16)first + 0x40;                                                                                 \
+            leftX = SUBMAR_FIRST(first) + 0x40;                                                                                  \
             *(s32*)&w->v[2].pos = second;                                                                              \
-            rightX = (s16)second;                                                                                      \
+            rightX = SUBMAR_FIRST(second);                                                                                          \
         } while (0);                                                                                                   \
         w->v[1].pos.vx = leftX;                                                                                        \
         w->v[1].pos.vy = height[1];                                                                                    \
@@ -6565,8 +6617,8 @@ void func_800AC2FC(void) {
     work->prim = D_8011E96C[D_800AD3B8];
     work->line = D_800C5F4C[D_800AD3B8];
     work->ot = D_801B730C[D_800AD3B8];
-    work->lineCode = D_800AEAE0 | 0x4A000000;
-    work->code = D_800AEB30 ? 0x32000000 : 0x30000000;
+    work->lineCode = D_800AEAE0 | SUBMAR_COLOR(0x4A000000);
+    work->code = SUBMAR_COLOR(D_800AEB30 ? 0x32000000 : 0x30000000);
     row = (0x7E0 - D_800AE8D0.unk88.vz) / 64;
     col = (D_800AE8D0.unk88.vx + 0x7E0) / 64;
     work->y0 = row + (u16)D_800AD468[2];

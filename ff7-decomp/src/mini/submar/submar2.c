@@ -13,6 +13,21 @@
 #define SUBMAR_ADD_PRIM(entry, prim, len) (setlen(prim, len), addPrim(entry, prim))
 #endif
 
+// The game builds colour words and pairs of halfwords with shifts, which
+// assumes the PS1's byte order. On the N64 these give the word that has the
+// same bytes (words copied from memory to memory need nothing).
+#ifdef N64
+#define SUBMAR_COLOR(x) PS1_RGBA32(x)                   // code and b, g, r to memory order
+#define SUBMAR_RGB(c) ((c) & 0xFFFFFF00)                // a memory colour word without its code
+#define SUBMAR_PAIR(x) (((u32)(x) << 16) | ((u32)(x) >> 16)) // first member in the low half <-> in memory
+#define SUBMAR_FIRST(w) ((s16)((u32)(w) >> 16))         // first member of a pair read as a word
+#else
+#define SUBMAR_COLOR(x) (x)
+#define SUBMAR_RGB(c) (((c) << 8) >> 8)
+#define SUBMAR_PAIR(x) (x)
+#define SUBMAR_FIRST(w) ((s16)(w))
+#endif
+
 // A corner of a sea-floor triangle: the point and its colour.
 typedef struct {
     /* 0x0 */ SVECTOR pos;
@@ -240,7 +255,7 @@ void func_800ACCA8(SubmarVertex* a, SubmarVertex* b, SubmarVertex* c) {
     x = (y << 16) | (x & 0xFFFF);
     gte_ldVXY1(x);
     gte_ldVZ1(z);
-    colorB = b->color;
+    colorB = SUBMAR_COLOR(b->color);
     x = (colorB & 0xFF) << 4;
     y = (colorB >> 4) & 0xFF0;
     z = (colorB >> 12) & 0xFF0;
@@ -271,7 +286,7 @@ void func_800ACCA8(SubmarVertex* a, SubmarVertex* b, SubmarVertex* c) {
     x = (y << 16) | (x & 0xFFFF);
     gte_ldVXY2(x);
     gte_ldVZ2(z);
-    z = c->color;
+    z = SUBMAR_COLOR(c->color);
     x = (z & 0xFF) << 4;
     y = (z >> 4) & 0xFF0;
     z = (z >> 12) & 0xFF0;
@@ -356,7 +371,7 @@ void func_800ACF6C(SubmarVertex* a, SubmarVertex* b, SubmarVertex* c) {
     gte_ldVZ0(z);
     gte_rtpt();
     poly = work->prim;
-    color = a->color;
+    color = SUBMAR_COLOR(a->color);
     gte_ldRFC((color & 0xFF) << 4);
     gte_ldGFC((color >> 4) & 0xFF0);
     color >>= 12;
@@ -376,7 +391,7 @@ void func_800ACF6C(SubmarVertex* a, SubmarVertex* b, SubmarVertex* c) {
     *(u32*)&poly->r2 = c->color;
     gte_stRGB2(rgb);
     work->unk214 = rgb;
-    *(u32*)&poly->r0 = work->code | ((rgb << 8) >> 8);
+    *(u32*)&poly->r0 = work->code | SUBMAR_RGB(rgb);
     ot = OT_ENTRY(work->ot, work->otz);
 #ifdef PLATFORM_PSYZ
     SUBMAR_ADD_PRIM(ot, poly, 6);
@@ -413,7 +428,7 @@ void func_800ACF6C(SubmarVertex* a, SubmarVertex* b, SubmarVertex* c) {
     gte_ldVZ2(z2);
     gte_ldv1(c);
     gte_rtpt();
-    color = a->color;
+    color = SUBMAR_COLOR(a->color);
     gte_ldRFC((color & 0xFF) << 4);
     gte_ldGFC((color >> 4) & 0xFF0);
     color >>= 12;
@@ -431,7 +446,7 @@ void func_800ACF6C(SubmarVertex* a, SubmarVertex* b, SubmarVertex* c) {
     gte_lddp(dp);
     gte_dpcs();
     color = work->unk214;
-    color = (color << 8) >> 8;
+    color = SUBMAR_RGB(color);
     *(u32*)&poly->r0 = work->code | color;
     gte_readRGB2(color);
     *(u32*)&poly->r2 = color;

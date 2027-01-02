@@ -3,6 +3,7 @@
 #include "unzip.h"
 #ifdef N64
 #include "../pc/mini_ovl.h"
+void N64_SubmarSwapData(void); // pc/mini_submar.c, in the overlay
 #define MINI_LOAD(id) (DrawSync(0), NativeMiniLoad(id))
 #define MINI_UNLOAD() (DrawSync(0), NativeMiniUnload())
 #else
@@ -660,6 +661,9 @@ void main(void) {
                     }
                     SysGzipBinDecompress((GzHeader*)0x80180000, (u8*)0x800A0000);
                     MINI_LOAD(OVL_SUBMAR);
+#ifdef N64
+                    N64_SubmarSwapData();
+#endif
                     minigameResult = func_800A00BC(Savemap.memory_bank_1[861]);
                     MINI_UNLOAD();
                     Savemap.memory_bank_1[862] = minigameResult;
