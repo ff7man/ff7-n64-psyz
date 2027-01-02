@@ -93,6 +93,20 @@ static void SpuQueueChunk(int nframes) {
 }
 #endif
 
+// How far the samples handed to the AI are ahead of the speaker, in us. The
+// buffer being played counts as half.
+unsigned N64_AudioQueuedUs(void) {
+    if (!s_audio_inited) {
+        return 0;
+    }
+    int n = audio_get_queued_buffers();
+    if (n <= 0) {
+        return 0;
+    }
+    return (unsigned)((uint64_t)(2 * n - 1) * audio_get_buffer_length() *
+                      500000u / (unsigned)audio_get_frequency());
+}
+
 void N64_AudioPump(void) {
     if (!s_audio_inited || s_audio_pumping || s_audio_ff) {
         return;
@@ -100,8 +114,12 @@ void N64_AudioPump(void) {
     s_audio_pumping = 1;
     int nframes = audio_get_buffer_length();
     if (nframes > 512) nframes = 512;
-    // Cap to at most 2 buffers per pump call so audio mixing can never starve gameplay
-    for (int b = 0; b < 2 && audio_can_write(); b++) {
+    // Cap to at most 2 buffers per pump call so audio mixing can never starve
+    // gameplay. A movie pumps about once per decoded frame, and decoding one can
+    // take longer than 2 buffers last, so it refills the whole AI queue.
+    int movie = mixer_ch_playing(0);
+    int max_bufs = movie ? audio_get_num_buffers() : 2;
+    for (int b = 0; b < max_bufs && audio_can_write(); b++) {
 #if defined(FF7_SPU_RSP) && !defined(FF7_SPU_COMPARE)
         short* s_audio_stage = s_audio_stages[s_audio_head];
         if (!s_audio_paused) {
@@ -110,7 +128,8 @@ void N64_AudioPump(void) {
             }
             if (!Psyz_SpuRspReady(s_audio_ticket[s_audio_head])) {
                 // wait only if the AI is about to run dry
-                if (audio_get_queued_buffers() > 1) {
+                if (audio_get_queued_buffers() >
+                    (movie ? audio_get_num_buffers() - 2 : 1)) {
                     break;
                 }
                 Psyz_SpuRspWait(s_audio_ticket[s_audio_head]);
@@ -141,6 +160,9 @@ void N64_AudioPump(void) {
                 if (vr < 0.0f) vr = 0.0f; else if (vr > 1.0f) vr = 1.0f;
                 mixer_ch_set_vol(0, vl, vr);
                 mixer_poll(s_mixer_stage, nframes);
+                // The RSP writes this buffer by DMA: drop the cache lines that
+                // still hold the samples of the last call.
+                data_cache_hit_invalidate(s_mixer_stage, sizeof(s_mixer_stage));
                 int nsamples = nframes * 2;
                 for (int i = 0; i < nsamples; i++) {
                     int sum = (int)s_audio_stage[i] + (int)s_mixer_stage[i];

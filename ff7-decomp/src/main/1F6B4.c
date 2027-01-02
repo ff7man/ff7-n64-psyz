@@ -708,6 +708,15 @@ void func_800212A8(void) {
             }
         }
     } else {
+#ifdef N64
+        // The last step of the closing fade passes 0xFF, which the tile colour
+        // below would take as almost 0: one unfaded frame, and it stays on screen
+        // while the field loads.
+        if (D_80062EAC > 0xFF && g_RewardMenuState == 3) {
+            D_80062EAC = 0xFF;
+            g_RewardMenuState = 4;
+        }
+#endif
         SetTile(&D_800696FC[g_MenuRenderBufferIndex]);
         SetSemiTrans(&D_800696FC[g_MenuRenderBufferIndex], 1);
         tile = &D_800696FC[g_MenuRenderBufferIndex];

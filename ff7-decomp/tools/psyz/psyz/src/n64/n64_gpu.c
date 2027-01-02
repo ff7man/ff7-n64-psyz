@@ -2,6 +2,7 @@
 #include <dragonfs.h>
 #include <video.h>
 #include <h264.h>
+#include <mpeg1.h>
 #include <yuv.h>
 #include <wav64.h>
 #include <mixer.h>
@@ -208,6 +209,7 @@ static void EnsureDisplay(void) {
                    DEPTH_16_BPP, 3, GAMMA_NONE, FILTERS_RESAMPLE);
     rdpq_init();
     video_register_codec(&h264_codec);
+    video_register_codec(&mpeg1_codec);
     yuv_init();
     SoftwareRasterizer_Reset();
     Psyz_GpuRegisterCommandHandler(0xF0, N64_BgCacheCmdHandler, NULL);
@@ -3376,6 +3378,7 @@ void N64_VSyncResetAnchor(void) {
 extern void* __real_malloc_uncached(size_t size);
 extern void __real_free_uncached(void* ptr);
 extern uint8_t g_WmSetModelPackets[];
+extern uint32_t NativeFieldModelSpillUsed(void); // src/pc/stubs_field.c
 
 #define N64_MOVIE_NUM_REGIONS 5
 
@@ -3422,9 +3425,13 @@ static void N64_MovieArenaBegin(int mode, void* movie_buf) {
         s_movie_regions[1] = (N64MovieUncachedRegion){ .base = 0x801B0000u, .cap = 0x50000u, .used = 0, .enabled = 1 };
     }
     s_movie_regions[2] = (N64MovieUncachedRegion){ .base = 0x8000C800u, .cap = MOVIE_ARENA_BG_CAP, .used = 0, .enabled = (mode == 0) };
-    // g_WmSetModelPackets (181.7 KB) is exclusively used by Battle & World Map, never Field or Ending
+    // g_WmSetModelPackets (181.7 KB) belongs to Battle & World Map; Field and Ending do not use it,
     uintptr_t wm_base = ((uintptr_t)g_WmSetModelPackets + 63u) & ~63u;
-    s_movie_regions[3] = (N64MovieUncachedRegion){ .base = wm_base, .cap = 176u * 1024u, .used = 0, .enabled = 1 };
+    // but for the packets of a field with many models (stubs_field.c)
+    const uint32_t spill = (NativeFieldModelSpillUsed() + 63u) & ~63u;
+    s_movie_regions[3] = (N64MovieUncachedRegion){
+        .base = wm_base + spill, .cap = spill < 176u * 1024u ? 176u * 1024u - spill : 0, .used = 0, .enabled = 1
+    };
     // 0x800A0000..0x80114000 (464 KB = 4 DPB frames) is PS1 overlay RAM unused by native Field C code
     // (Ending uses 0x800D0000+, leaving 0x800A0000..0x800D0000 = 192 KB free there too).
     s_movie_regions[4] = (N64MovieUncachedRegion){
@@ -3574,6 +3581,7 @@ static int s_movie_playing = 0;
 static uint64_t s_movie_start_us = 0;
 
 extern void N64_SetMovieCdVolScale(int vol_l, int vol_r);
+extern unsigned N64_AudioQueuedUs(void);
 
 int N64_MovieIsPlaying(void) {
     return s_movie_playing && s_movie_vid != NULL;
@@ -3693,9 +3701,15 @@ int N64_MovieOpen(int movie_id, int total_frames, int mode, int vol_l, int vol_r
     }
     SyncDisplayResolution();
 
-    char dfs_h264[32], rom_h264[36], dfs_wav[32], rom_wav[36], dfs_cam[32];
-    snprintf(dfs_h264, sizeof(dfs_h264), "/movie/m%03d.h264", movie_id);
-    int tfd = N64_DataOpen(dfs_h264);
+    char dfs_vid[32], dfs_wav[32], rom_wav[36], dfs_cam[32];
+    // MPEG-1 if the data has it: it decodes in less than half the time of H.264,
+    // which the long movies need to keep 15 fps.
+    snprintf(dfs_vid, sizeof(dfs_vid), "/movie/m%03d.m1v", movie_id);
+    int tfd = N64_DataOpen(dfs_vid);
+    if (tfd < 0) {
+        snprintf(dfs_vid, sizeof(dfs_vid), "/movie/m%03d.h264", movie_id);
+        tfd = N64_DataOpen(dfs_vid);
+    }
     if (tfd < 0) {
         INFOF("[N64-MOVIE] m%03d not in DFS, skipping", movie_id);
         return 0;
@@ -3707,11 +3721,10 @@ int N64_MovieOpen(int movie_id, int total_frames, int mode, int vol_l, int vol_r
     rspq_wait();
     N64_MovieArenaBegin(mode, movie_buf);
 
-    snprintf(rom_h264, sizeof(rom_h264), "/movie/m%03d.h264", movie_id);
-    s_movie_vid = video_open(N64_DataPath(rom_h264), &(video_parms_t){ .buffered_pics = 0 });
+    s_movie_vid = video_open(N64_DataPath(dfs_vid), &(video_parms_t){ .buffered_pics = 0 });
     if (!s_movie_vid) {
         N64_MovieArenaEnd();
-        WARNF("[N64-MOVIE] video_open failed for %s", rom_h264);
+        WARNF("[N64-MOVIE] video_open failed for %s", dfs_vid);
         return 0;
     }
     s_movie_info = video_get_info(s_movie_vid);
@@ -3839,6 +3852,9 @@ int N64_MovieStepAndBlit(void* cam_dst, u32* out_frame_count) {
         double apos = mixer_ch_get_pos(0);
         if (apos > 0.0) {
             elapsed_us = (uint64_t)(apos * 1000000.0 / 32000.0);
+            // apos is where the mixer has got to; the speaker is behind it
+            uint64_t ahead_us = N64_AudioQueuedUs();
+            elapsed_us = (elapsed_us > ahead_us) ? elapsed_us - ahead_us : 0;
         }
     }
     int target_frame = s_movie_base + 1 + (int)((elapsed_us * 15ULL) / 1000000ULL);
