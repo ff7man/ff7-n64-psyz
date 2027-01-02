@@ -315,7 +315,7 @@ void func_800AAC00(u32 value, s32 x, s32 y) {
         sprts[0].v0 = 0xF0;
         sprts[0].clut = 0x79E4;
         setlen(&sprts[0], 3);
-        *(u32*)&sprts[0].r0 = 0x7C808080; // setSprt16, rgb at 128, 128, 128
+        *(u32*)&sprts[0].r0 = PS1_RGBA32(0x7C808080); // setSprt16, rgb at 128, 128, 128
         ((ChocoboPrimBuffer*)D_800F5074)->prims[D_800F5034].sprt16 = sprts[0];
         addPrim(&D_800F5074->ot[60], &D_800F5074->prims[D_800F5034]);
         D_800F5034++;
@@ -332,7 +332,7 @@ void func_800AAC00(u32 value, s32 x, s32 y) {
             sprts[i].v0 = 0xF0;
             sprts[i].clut = 0x79E4;
             setlen(&sprts[i], 3);
-            *(u32*)&sprts[i].r0 = 0x7C808080;
+            *(u32*)&sprts[i].r0 = PS1_RGBA32(0x7C808080);
             ((ChocoboPrimBuffer*)D_800F5074)->prims[D_800F5034].sprt16 = sprts[i];
             addPrim(&D_800F5074->ot[60], &D_800F5074->prims[D_800F5034]);
             D_800F5034++;
@@ -669,7 +669,7 @@ void func_800ABABC(s32 arg0) {
             D_800F5074->unk1E368[j][i].x0 = D_800F5074->unk1E368[j][i].x2 = x - (D_800B7480[j][i].unk2 - 23);
             D_800F5074->unk1E368[j][i].x1 = D_800F5074->unk1E368[j][i].x3 = x + (D_800B7480[j][i].unk2 + 23);
             if (D_800B7A48 && arg0) {
-                *(u32*)&D_800F5074->unk1E368[j][i].r0 = 0x2E808080;
+                *(u32*)&D_800F5074->unk1E368[j][i].r0 = PS1_RGBA32(0x2E808080);
                 if (!D_800B14E4[i * 5 + j].unk0 || !D_800B14E4[i * 5 + j].unk2) {
                     D_800B7480[j][i].unk5 = 1;
                 }
@@ -678,7 +678,7 @@ void func_800ABABC(s32 arg0) {
                     D_800B7468 & 8 ? 0xB0 : 0x50;
                 D_800F5074->unk1E368[j][i].code = 0x2E;
             } else {
-                *(u32*)&D_800F5074->unk1E368[j][i].r0 = 0x2E808080;
+                *(u32*)&D_800F5074->unk1E368[j][i].r0 = PS1_RGBA32(0x2E808080);
             }
             D_800F5074->unk1E368[j][i].u0 = D_800F5074->unk1E368[j][i].u2 = 0x40;
             D_800F5074->unk1E368[j][i].u1 = D_800F5074->unk1E368[j][i].u3 = 0x62;
@@ -716,7 +716,7 @@ void func_800ABABC(s32 arg0) {
                 D_800F5074->unk1E818[j][i].u1 = D_800F5074->unk1E818[j][i].u3 = 0xF2;
                 D_800F5074->unk1E818[j][i].v0 = D_800F5074->unk1E818[j][i].v1 = D_800B7480[j][i].unk7 * 34 - 112;
                 D_800F5074->unk1E818[j][i].v2 = D_800F5074->unk1E818[j][i].v3 = D_800B7480[j][i].unk7 * 34 - 78;
-                *(u32*)&D_800F5074->unk1E818[j][i].r0 = 0x2E808080;
+                *(u32*)&D_800F5074->unk1E818[j][i].r0 = PS1_RGBA32(0x2E808080);
                 addPrim(&D_800F5074->ot[0x3EA], &D_800F5074->unk1E818[j][i]);
             }
             addPrim(&D_800F5074->ot[0x3EB], &D_800F5074->unk1E5C0[j][i]);
@@ -799,7 +799,7 @@ void func_800AC554(void) {
                     continue;
                 }
                 ChocoboDrawText(D_800B75CC[j].unk88, 7, 220, D_800B14CC[i]);
-                *(u32*)&D_800F5074->prims[D_800F5034].r0 = 0x2E808080;
+                *(u32*)&D_800F5074->prims[D_800F5034].r0 = PS1_RGBA32(0x2E808080);
                 D_800F5074->prims[D_800F5034].x0 = D_800F5074->prims[D_800F5034].x2 = 0x12A;
                 D_800F5074->prims[D_800F5034].x1 = D_800F5074->prims[D_800F5034].x3 = 0x13A;
                 D_800F5074->prims[D_800F5034].y0 = D_800F5074->prims[D_800F5034].y1 = D_800B14CC[i];
@@ -902,7 +902,7 @@ void func_800AC554(void) {
             addPrim(&D_800F5074->ot[0x1E], &D_800F5074->prims[D_800F5034]);
             D_800F5034++;
         }
-        *(u32*)&D_800F5074->prims[D_800F5034].r0 = 0x64808080;
+        *(u32*)&D_800F5074->prims[D_800F5034].r0 = PS1_RGBA32(0x64808080);
         setlen(&D_800F5074->prims[D_800F5034], 4);
         D_800F5074->prims[D_800F5034].x0 = 0xD5;
         D_800F5074->prims[D_800F5034].y0 = 10;
@@ -913,7 +913,7 @@ void func_800AC554(void) {
         D_800F5074->prims[D_800F5034].y1 = 24;
         addPrim(&D_800F5074->ot[0x1E], &D_800F5074->prims[D_800F5034]);
         D_800F5034++;
-        *(u32*)&D_800F5074->prims[D_800F5034].r0 = 0x64808080;
+        *(u32*)&D_800F5074->prims[D_800F5034].r0 = PS1_RGBA32(0x64808080);
         setlen(&D_800F5074->prims[D_800F5034], 4);
         D_800F5074->prims[D_800F5034].x0 = 0xF3;
         D_800F5074->prims[D_800F5034].y0 = 10;
@@ -948,7 +948,7 @@ void ChocoboDrawPrizes(void) {
         D_800F5074->prims[D_800F5034].u1 = D_800F5074->prims[D_800F5034].u3 = 0xD8 + 16;
         D_800F5074->prims[D_800F5034].v0 = D_800F5074->prims[D_800F5034].v1 = i * 34 + 0x98;
         D_800F5074->prims[D_800F5034].v2 = D_800F5074->prims[D_800F5034].v3 = i * 34 + 0x98 + 16;
-        *(u32*)&D_800F5074->prims[D_800F5034].r0 = 0x2E808080; // setPolyFT4, rgb at 128, 128, 128
+        *(u32*)&D_800F5074->prims[D_800F5034].r0 = PS1_RGBA32(0x2E808080); // setPolyFT4, rgb at 128, 128, 128
         setlen(&D_800F5074->prims[D_800F5034], 9);
         addPrim(&D_800F5074->ot[2], &D_800F5074->prims[D_800F5034]);
         D_800F5034++;
