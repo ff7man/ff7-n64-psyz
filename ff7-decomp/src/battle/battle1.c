@@ -2848,6 +2848,10 @@ void func_800C14C0(u8 actor);
 static void BattleUpdateMatrixWithScaleAndSetToGte(MATRIX* m, VECTOR* v);
 extern s32 g_BattleShadowModel[];
 
+#if defined(N64) && defined(FF7_RSP_MODELS)
+#include <psyz/n64_rspmodel.h>
+#endif
+
 // The root transform of a unit: stageMatrix, rootRot, rootTrans and
 // pCameraMatrix are laid out as a BattleModelSub.
 #define UNIT_ROOT(actor) ((BattleModelSub*)&g_BattleModels[actor].stageMatrix)
@@ -2885,6 +2889,9 @@ void func_800BA598(s16 actor) {
         RotMatrixYXZ(&g_BattleModels[actor].boneTransforms[i].rot, &g_BattleModels[actor].boneTransforms[i].m);
     }
     BattleUpdateModelMatrixesWithSelfAndParent(actor);
+#if defined(N64) && defined(FF7_RSP_MODELS)
+    N64_RspModelAllow(1);
+#endif
     for (i = 0; i < g_BattleModels[actor].numBones; i++) {
         if (!g_BattleModels[actor].boneModels[i]) {
             continue;
@@ -2908,6 +2915,9 @@ void func_800BA598(s16 actor) {
         }
         D_80163C74 = func_800D29D4(desc, g_cDb->unk70, 12, D_80163C74);
     }
+#if defined(N64) && defined(FF7_RSP_MODELS)
+    N64_RspModelAllow(0); // the shadow stays on the CPU path
+#endif
     if (!(g_BattleModels[actor].specialFlags & BATTLE_MODEL_HIDDEN) &&
         !(g_BattleModels[actor].specialFlags & BATTLE_MODEL_NO_SHADOW)) {
         if (!((g_BattleData.unitPresentMask >> actor) & 1)) {
@@ -3026,6 +3036,9 @@ static void func_800BB030(s16 arg0) {
         RotMatrixYXZ(&D_800FA6D8[arg0].unk8[i].rot, &D_800FA6D8[arg0].unk8[i].m);
     }
 
+#if defined(N64) && defined(FF7_RSP_MODELS)
+    N64_RspModelAllow(1);
+#endif
     for (i = 0; i < D_800FA6D8[arg0].unk3C; i++) {
         BattleUpdateMatrixWithSelfAndParentAndSetToGte(&D_800FA6D8[arg0].unk8[i]);
         if (!D_800FA6D8[arg0].unk4[i]) {
@@ -3042,6 +3055,9 @@ static void func_800BB030(s16 arg0) {
         }
         D_80163C74 = func_800D29D4(unk, g_cDb->unk70, 12, D_80163C74);
     }
+#if defined(N64) && defined(FF7_RSP_MODELS)
+    N64_RspModelAllow(0);
+#endif
 }
 
 extern s32 D_800E8DF8[0x22];

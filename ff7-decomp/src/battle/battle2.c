@@ -3788,10 +3788,7 @@ static inline s32 btl_divide(u32 h, u32 sz) {
     u32 r = (l >> 16) | (hi << 16);
     return (hi >> 16) || r > 0x1FFFFu ? 0x1FFFF : (s32)r;
 }
-typedef struct {
-    u32 sxy;
-    u32 zf; // sz:16 | clip:8 | outcode:8
-} N64BtlScreenVtx;
+#include <psyz/n64_rspmodel.h> // N64BtlScreenVtx
 
 #define N64_BTL_MAX_PART_VERTS 2048
 static N64BtlScreenVtx s_btl_vtx_cache[N64_BTL_MAX_PART_VERTS];
@@ -3830,6 +3827,18 @@ static __attribute__((noinline)) void N64_BtlTransformVerts(const SVECTOR* sv, u
         s_btl_vtx_cache[v].zf = ((u32)sz << 16) | ((u32)clip << 8) |
             (u8)((sx < 0) | ((sx >= 320) << 1) | ((sy < 0) << 2) | ((sy >= 166) << 3));
     }
+}
+#endif
+
+#if defined(N64) && defined(FF7_RSP_MODELS)
+// The ordering table bucket for a whole part, from the depth of its centre
+static __attribute__((noinline)) u32 N64_BtlPartBucket(const int center[3], s32 shift) {
+    const s32 z = g_psyz_gte.m.t[2] + ((g_psyz_gte.m.m[2][0] * center[0] + g_psyz_gte.m.m[2][1] * center[1] +
+                                       g_psyz_gte.m.m[2][2] * center[2]) >> 12);
+    s32 sz = z < 0 ? 0 : z > 0xFFFF ? 0xFFFF : z;
+    s32 otz = (g_psyz_gte.zsf3 * sz * 3) >> 12;
+    if (otz < 0) otz = 0; else if (otz > 0xFFFF) otz = 0xFFFF;
+    return (u32)otz >> shift;
 }
 #endif
 
@@ -3875,6 +3884,30 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
             flipped = ~flipped;
         }
 
+        // The RSP takes the Gouraud faces of the parts it can draw; only
+        // textured faces are then left for the CPU.
+        s32 onRsp = 0;
+        u32 partBucket = 0; // ordering table entry of the RSP packet
+#ifdef FF7_RSP_MODELS
+        {
+            int textured = 0, center[3];
+            onRsp = N64_RspModelInfo(desc->model, flags, color, &textured, center);
+            if (onRsp) {
+                partBucket = N64_BtlPartBucket(center, shift);
+#ifndef FF7_RSP_MODELS_CHECK
+                if (!textured) {
+                    int faces;
+                    prim = N64_RspModelSubmit(desc->model, flags, flipped != 0,
+                                              (unsigned long*)&table[partBucket], prim, &faces);
+                    D_800D3544 = numRead + faces;
+                    D_800D3546 = numDrawn + faces;
+                    return prim;
+                }
+#endif
+            }
+        }
+#endif
+
         if (numVerts > 0 && numVerts <= N64_BTL_MAX_PART_VERTS) {
             const s32 zsf3 = (s32)g_psyz_gte.zsf3;
             const s32 zsf4 = (s32)g_psyz_gte.zsf4;
@@ -3884,6 +3917,12 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
             s32 count, i;
 
             N64_BtlTransformVerts(sv, numVerts);
+#ifdef FF7_RSP_MODELS_CHECK
+            if (onRsp) {
+                N64_RspModelCheck(desc->model, flags, flipped, s_btl_vtx_cache);
+                onRsp = 0; // the CPU path draws, as without FF7_RSP_MODELS
+            }
+#endif
 
             if (!(flags & MODEL_PRIM_TPAGE)) {
                 tpage += ((s16*)entry)[1] & 0x19F;
@@ -3920,6 +3959,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 if (otz < 0) otz = 0; else if (otz > 0xFFFF) otz = 0xFFFF;
                 setlen(poly, 7);
                 addPrim(&table[otz >> shift], poly);
+                if (onRsp && (u32)(otz >> shift) > partBucket) partBucket = otz >> shift;
                 *(u32*)&poly->u0 = N64_PackPolyUvClut(tri->uv0Clut + clut + uvOffset);
                 *(u16*)&poly->u1 = __builtin_bswap16((u16)(tri->uv1 + uvOffset));
                 *(u16*)&poly->u2 = __builtin_bswap16((u16)(tri->uv2 + uvOffset));
@@ -3961,6 +4001,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 if (otz < 0) otz = 0; else if (otz > 0xFFFF) otz = 0xFFFF;
                 setlen(poly, 9);
                 addPrim(&table[otz >> shift], poly);
+                if (onRsp && (u32)(otz >> shift) > partBucket) partBucket = otz >> shift;
                 *(u32*)&poly->u0 = N64_PackPolyUvClut(quad->uv0Clut + clut + uvOffset);
                 *(u16*)&poly->u1 = __builtin_bswap16((u16)(quad->uv1 + uvOffset));
                 *(u16*)&poly->u2 = __builtin_bswap16((u16)(quad->uv2 + uvOffset));
@@ -3977,7 +4018,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
             }
 
             // 3. Gouraud triangles
-            count = ((s16*)entry)[0];
+            count = onRsp ? 0 : ((s16*)entry)[0];
             entry += 4;
             numRead += count;
             for (i = 0; i < count; i++) {
@@ -4015,7 +4056,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
             }
 
             // 4. Gouraud quads
-            count = *(s32*)entry;
+            count = onRsp ? 0 : *(s32*)entry;
             entry += 4;
             numRead += count * 2;
             for (i = 0; i < count; i++) {
@@ -4057,6 +4098,16 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 numDrawn += 2;
             }
 
+#if defined(FF7_RSP_MODELS) && !defined(FF7_RSP_MODELS_CHECK)
+            if (onRsp) {
+                // added last, so drawn before the textured faces in its entry
+                int faces;
+                prim = N64_RspModelSubmit(desc->model, flags, flipped != 0,
+                                          (unsigned long*)&table[partBucket], prim, &faces);
+                numRead += faces;
+                numDrawn += faces;
+            }
+#endif
             D_800D3544 = numRead;
             D_800D3546 = numDrawn;
             return prim;

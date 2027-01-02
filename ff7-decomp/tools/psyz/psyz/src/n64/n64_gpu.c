@@ -121,6 +121,10 @@ static void MC_Free(void);
 static void MC_Capture(int P);
 static void ApplyPs1Scissor(void);
 static int N64_BgCacheCmdHandler(const unsigned long* words, int avail, void* userdata);
+#ifdef FF7_RSP_MODELS
+static int N64_RspModelCmdHandler(const unsigned long* words, int avail, void* userdata);
+static void RspModelFrameEnd(void);
+#endif
 
 static void DrawHex3x5(u16* dst, int stride, int x0, int y0, u32 val, u16 fg) {
     static const u16 font[16] = {
@@ -207,6 +211,9 @@ static void EnsureDisplay(void) {
     yuv_init();
     SoftwareRasterizer_Reset();
     Psyz_GpuRegisterCommandHandler(0xF0, N64_BgCacheCmdHandler, NULL);
+#ifdef FF7_RSP_MODELS
+    Psyz_GpuRegisterCommandHandler(0xF1, N64_RspModelCmdHandler, NULL);
+#endif
     s_display_inited = 1;
     s_last_vsync_us = (uint32_t)TICKS_TO_US(timer_ticks());
 }
@@ -2583,6 +2590,10 @@ static void PatchBgDirtyCells(const u16* vram, const uint32_t dirty_cells[15], i
     }
 }
 
+#ifdef FF7_RSP_MODELS
+#include "n64_rspmodel.inc"
+#endif
+
 static int N64_BgCacheCmdHandler(const unsigned long* words, int avail, void* userdata) {
     (void)userdata;
     MC_Break(19);
@@ -3271,6 +3282,9 @@ static void PresentFrame(void) {
         FlushAllBatches();
         s_prev_presented_fb = s_cur_fb;
         s_prev_presented_disp_y = s_disp_y;
+#ifdef FF7_RSP_MODELS
+        RspModelFrameEnd();
+#endif
         rdpq_detach_show();
         s_cur_fb = NULL;
 #ifdef FF7_PROFILE
