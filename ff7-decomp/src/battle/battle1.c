@@ -520,12 +520,9 @@ static void N64_SwapBattleCamdat(void* camPtr) {
     }
 }
 
-static void N64_SwapSpriteAnimAny(SpriteAnim* anim) {
+static void N64_SwapSpriteFrames(SpriteAnim* anim) {
     int f, q;
     SpriteFrame* fr;
-    if (!anim) return;
-    anim->unk0 = (s32)N64_BtlSwap32((u32)anim->unk0);
-    anim->frameCount = (s32)N64_BtlSwap32((u32)anim->frameCount);
     if (anim->frameCount <= 0 || anim->frameCount > 512) return;
     fr = anim->frames;
     for (f = 0; f < anim->frameCount; f++) {
@@ -539,6 +536,29 @@ static void N64_SwapSpriteAnimAny(SpriteAnim* anim) {
         }
         fr = (SpriteFrame*)&fr->quads[fr->quadCount];
     }
+}
+
+static void N64_SwapSpriteAnimAny(SpriteAnim* anim) {
+    if (!anim) return;
+    anim->unk0 = (s32)N64_BtlSwap32((u32)anim->unk0);
+    anim->frameCount = (s32)N64_BtlSwap32((u32)anim->frameCount);
+    N64_SwapSpriteFrames(anim);
+}
+
+// A spell may read an animation's frameCount as a variable of its own, and
+// that word then arrives already converted while the frames behind it have
+// not. The first frame holding any quads tells: a count below 256 read in the
+// wrong byte order has a zero low byte.
+static int N64_SpriteFramesUnswapped(const SpriteAnim* anim) {
+    const SpriteFrame* fr = anim->frames;
+    int f;
+    if (anim->frameCount <= 0 || anim->frameCount > 512) return 0;
+    for (f = 0; f < anim->frameCount; f++) {
+        u16 n = (u16)fr->quadCount;
+        if (n != 0) return (n & 0xFF) == 0;
+        fr = (const SpriteFrame*)&fr->quads[0];
+    }
+    return 0;
 }
 
 static void N64_SwapSpriteAnim(SpriteAnim* anim) {
@@ -624,8 +644,15 @@ void N64_EnsureMagicSpriteDescSwapped(SpriteRenderDesc* desc) {
         desc->frames = (SpriteAnim*)N64_BtlSwap32((u32)desc->frames);
         N64_BtlSwapU16Arr(&desc->frameIndex, 2);
     }
-    if (desc->frames && ((u32)desc->frames->frameCount > 0xFFFFu) && N64_MagicMarkSwapped(desc->frames)) {
-        N64_SwapSpriteAnimAny(desc->frames);
+    if (desc->frames) {
+        if ((u32)desc->frames->frameCount > 0xFFFFu) {
+            if (N64_MagicMarkSwapped(desc->frames)) {
+                N64_SwapSpriteAnimAny(desc->frames);
+            }
+        } else if (N64_SpriteFramesUnswapped(desc->frames) &&
+                   N64_MagicMarkSwapped(desc->frames)) {
+            N64_SwapSpriteFrames(desc->frames);
+        }
     }
 }
 
