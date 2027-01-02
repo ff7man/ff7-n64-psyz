@@ -777,12 +777,13 @@ typedef int __attribute__((may_alias)) n64_gte_alias_int;
     sxy_[1] = N64_GTE_PACK_XY(g_psyz_gte.sx1, g_psyz_gte.sy1); \
     sxy_[2] = N64_GTE_PACK_XY(g_psyz_gte.sx2, g_psyz_gte.sy2); \
 } while (0)
+// The depth is a halfword followed by two flag bytes: it goes in the high half, which clears them
 #undef gte_stsxyz3c
 #define gte_stsxyz3c(r0) do { \
     unsigned int* sc_ = (unsigned int*)(r0); \
-    sc_[0] = N64_GTE_PACK_XY(g_psyz_gte.sx0, g_psyz_gte.sy0); sc_[1] = g_psyz_gte.sz1; \
-    sc_[2] = N64_GTE_PACK_XY(g_psyz_gte.sx1, g_psyz_gte.sy1); sc_[3] = g_psyz_gte.sz2; \
-    sc_[4] = N64_GTE_PACK_XY(g_psyz_gte.sx2, g_psyz_gte.sy2); sc_[5] = g_psyz_gte.sz3; \
+    sc_[0] = N64_GTE_PACK_XY(g_psyz_gte.sx0, g_psyz_gte.sy0); sc_[1] = (unsigned int)g_psyz_gte.sz1 << 16; \
+    sc_[2] = N64_GTE_PACK_XY(g_psyz_gte.sx1, g_psyz_gte.sy1); sc_[3] = (unsigned int)g_psyz_gte.sz2 << 16; \
+    sc_[4] = N64_GTE_PACK_XY(g_psyz_gte.sx2, g_psyz_gte.sy2); sc_[5] = (unsigned int)g_psyz_gte.sz3 << 16; \
 } while (0)
 
 #undef gte_stSXY0

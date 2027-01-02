@@ -602,7 +602,7 @@ s32 func_800A19FC(WorldChunkHeader* chunk, SVECTOR* pos, WorldStoredTriangle* st
             if (it->tri != NULL && *(s32*)&it->x == *(s32*)&chunk->x && func_800BCECC(it->tri, point, &y)) {
                 found = -1;
                 bestY = y;
-                terrain = it->tri->walkabilityAndScript | (((u8*)it->tri)[0xB] << 8);
+                terrain = it->tri->walkabilityAndScript | (WM_TRI_HIGH_BYTE(it->tri) << 8);
                 if (WmIsTerrainPassableByModel(terrain, modelType)) {
                     bestTri = it->tri;
                     found = 1;
@@ -613,7 +613,7 @@ s32 func_800A19FC(WorldChunkHeader* chunk, SVECTOR* pos, WorldStoredTriangle* st
     if (found == 0) {
         for (tri = chunk->tris; tri < &chunk->tris[chunk->numTris]; tri++) {
             if (func_800BCECC(tri, point, &y)) {
-                current = tri->walkabilityAndScript | (((u8*)tri)[0xB] << 8);
+                current = tri->walkabilityAndScript | (WM_TRI_HIGH_BYTE(tri) << 8);
                 if (modelType != 3 && modelType != 5 && D_800E5634 != 2) {
                     distance = ABS(y - oldY);
                 } else {
@@ -1469,11 +1469,11 @@ static s32 func_800A40F0(s16 arg0) {
     if (arg0 < 0) {
         return 0;
     }
-    if (arg0 >= D_800BE5F0[0]) {
+    if (arg0 >= (s16)WmGetLe16(&D_800BE5F0[0])) {
         return 0;
     }
 
-    return (s32)D_800BE5F0 + D_800BE5F0[arg0 + 1];
+    return (s32)D_800BE5F0 + (s16)WmGetLe16(&D_800BE5F0[arg0 + 1]);
 }
 
 static void InitSpritePrims(void) {
@@ -4319,7 +4319,7 @@ s32 WmGetHorizonCurveDrop(s32 x, s32 z) {
     gte_rtps();
     gte_stszotz(&otz);
     gte_stsxy2(&sxy);
-    sx = sxy;
+    sx = WM_SXY_X(sxy);
     otz -= func_800A32F4();
     otz = otz > 0 ? ((otz * otz) >> 12) + ((sx * sx) >> 10) : 0;
     return otz >> 2;
@@ -4783,7 +4783,7 @@ static s32 WmScriptPopStack(void) {
             if ((s32)temp_s0 & 1) {
                 func_800A0B40(0x3F);
             }
-            var_s0 = *(s16*)temp_s0;
+            var_s0 = (s16)WmGetLe16(temp_s0);
         }
     } else {
         switch (D_8010AD90->unk0) {
@@ -4887,7 +4887,7 @@ static void WmScriptWriteBank(s32 arg0) {
         if ((s32)temp_s0 & 1) {
             func_800A0B40(0x3F);
         }
-        *(u16*)temp_s0 = arg0;
+        WmSetLe16(temp_s0, arg0);
         break;
     default:
         func_800A0B40(0x40);
@@ -5975,7 +5975,7 @@ void WmUpdateSkyboxOverlayVertexes(s16 angle) {
     gte_rtps();
     gte_stsxy2(&y);
     rot.vx = rot.vy = 0;
-    y = (u16)(y >> 16) + 0x1A;
+    y = (u16)WM_SXY_Y(y) + 0x1A;
     D_8010B080 = y;
     rot.vz = func_800A1DC0();
     RotMatrix(&rot, &m);
@@ -6858,7 +6858,7 @@ static void RegisterChunk(WorldChunkHeader* arg0) {
     D_8010CA74 = slot + 1;
     *slot = arg0;
     for (t = arg0->tris; t < arg0->tris + arg0->numTris; t++) {
-        *((u8*)&t->textureAndLocationAndFlags + 1) &= ~0x40;
+        WM_TRI_HIGH_BYTE(t) &= ~0x40;
     }
 }
 
@@ -6895,9 +6895,9 @@ s32 func_800B11C4(u8 a, u8 b) {
     }
     if (edge) {
         tri--;
-        if (!(*((u8*)&tri->textureAndLocationAndFlags + 1) & 0x40) && (tri->walkabilityAndScript & 0xE0) != 0xE0 &&
+        if (!(WM_TRI_HIGH_BYTE(tri) & 0x40) && (tri->walkabilityAndScript & 0xE0) != 0xE0 &&
             ((0x321B6F83 >> (tri->walkabilityAndScript & 0x1F)) & 1)) {
-            *((u8*)&tri->textureAndLocationAndFlags + 1) |= 0x40;
+            WM_TRI_HIGH_BYTE(tri) |= 0x40;
             ref = D_8010CA1C;
             D_8010CA1C = ref + 1;
             if (D_8010CA1C < &D_8010C83C[40]) {
@@ -7101,7 +7101,7 @@ void func_800B1C80(WorldChunkHeader* chunk) {
     }
     RegisterChunk(chunk);
     if (func_800A19FC(chunk, &D_8010CA84, NULL, &height, &tri, NULL, 0) &&
-        !(*((u8*)&tri->textureAndLocationAndFlags + 1) & 0x40) && (tri->walkabilityAndScript & 0xE0) != 0xE0 &&
+        !(WM_TRI_HIGH_BYTE(tri) & 0x40) && (tri->walkabilityAndScript & 0xE0) != 0xE0 &&
         ((0x321B6F83 >> (tri->walkabilityAndScript & 0x1F)) & 1)) {
         D_8010CA1C++;
         if (D_8010CA1C < &D_8010C83C[40]) {
@@ -7176,7 +7176,7 @@ static void SetCurrentTriangle(WorldChunkHeader* arg0, WorldTriangle* arg1) {
     D_8010CA74 = D_8010CA24;
     RegisterChunk(arg0);
     if (arg1 != NULL) {
-        *((u8*)&arg1->textureAndLocationAndFlags + 1) |= 0x40;
+        WM_TRI_HIGH_BYTE(arg1) |= 0x40;
     }
     D_800BD144 = 0;
     D_8010CA8C = 1;
@@ -8973,15 +8973,15 @@ static s32 func_800B717C(void) {
     s32 var_v0;
 
     var_v0 = 0;
-    if (*(u16*)Savemap.memory_bank_1 >= 1000) {
-        if (*(u16*)Savemap.memory_bank_1 < 1580) {
+    if (WmGetLe16(Savemap.memory_bank_1) >= 1000) {
+        if (WmGetLe16(Savemap.memory_bank_1) < 1580) {
             temp_a0 = Savemap.memory_bank_1[0x7A] & 1;
-            if (*(u16*)Savemap.memory_bank_1 >= 1620) {
+            if (WmGetLe16(Savemap.memory_bank_1) >= 1620) {
                 return (temp_a0 | 2) + 1;
             }
             return temp_a0 + 1;
         }
-        temp_v1 = (*(u16*)Savemap.memory_bank_1 < 1620) ^ 1;
+        temp_v1 = (WmGetLe16(Savemap.memory_bank_1) < 1620) ^ 1;
         if (Savemap.memory_bank_4[0x86] & 0x10) {
             return (temp_v1 | 2) + 5;
         }
@@ -8991,7 +8991,7 @@ static s32 func_800B717C(void) {
 }
 
 s32 func_800B7200(void) {
-    u16 progress = *(u16*)Savemap.memory_bank_1;
+    u16 progress = WmGetLe16(Savemap.memory_bank_1);
     return progress >= 1000 && progress < 1200;
 }
 
@@ -9024,29 +9024,29 @@ void WmReadSavemap(s32* arg0, s32* arg1, s32 arg2) {
     } else {
         D_80116270 = 0;
     }
-    view = (*(u16*)&Savemap.memory_bank_4[0xF8] >> 12) & 3;
+    view = (WmGetLe16(&Savemap.memory_bank_4[0xF8]) >> 12) & 3;
     WmSetCamView(view < 3 ? view : 0);
     if ((D_8011626C == 0 && D_80116270 == 0) || (u32)(D_8011626C - 1) < 2) {
-        WmSetCamRot(*(u16*)&Savemap.memory_bank_4[0xF8] & 0xFFF);
+        WmSetCamRot(WmGetLe16(&Savemap.memory_bank_4[0xF8]) & 0xFFF);
     }
-    WmSetCamMode(*(u16*)&Savemap.memory_bank_4[0xF8] >> 14);
+    WmSetCamMode(WmGetLe16(&Savemap.memory_bank_4[0xF8]) >> 14);
     WmSyncPartyMembers(&Savemap.memory_bank_2[9], Savemap.partyID, 0);
     WmRandomInit(Savemap.time);
-    func_800B3300(*(s32*)&Savemap.memory_bank_4[0xF4]);
-    func_800A7E8C(*(u16*)&Savemap.memory_bank_4[0xB6]);
+    func_800B3300(WmGetLe32(&Savemap.memory_bank_4[0xF4]));
+    func_800A7E8C(WmGetLe16(&Savemap.memory_bank_4[0xB6]));
     WmInitAllEntityStructs(&Savemap.memory_bank_4[0xB8]);
     if (arg2 != 0) {
-        *(u16*)&Savemap.memory_bank_1[0x1E] &= ~0x300;
+        WmSetLe16(&Savemap.memory_bank_1[0x1E], WmGetLe16(&Savemap.memory_bank_1[0x1E]) & ~0x300);
     } else {
         WmSnowReset(Savemap.memory_bank_4[0xFB]);
         if (D_8011626C == 1) {
             for (i = 0, entityPos = (u16*)&Savemap.memory_bank_4[0xE8]; i < 3; i++) {
-                if (*(s32*)entityPos != 0) {
+                if (WmGetLe32(entityPos) != 0) {
                     WmInsertInEntityStructList();
                     WmInitActiveEntityStruct(i + 21);
-                    pos.vx = entityPos[0];
+                    pos.vx = WmGetLe16(&entityPos[0]);
                     pos.vy = 0;
-                    pos.vz = entityPos[1];
+                    pos.vz = WmGetLe16(&entityPos[1]);
                     WmSetActiveEntityPos(&pos);
                 }
                 entityPos += 2;
@@ -9071,24 +9071,24 @@ void WmWriteSavemap(void) {
     if (func_800A1D04() == 0 && WmGetWmId() != 3) {
         WmSetCamRot(0);
     }
-    *(s16*)&Savemap.memory_bank_4[0xF8] =
-        (WmGetRealCamRot() & 0xFFF) | ((func_800A1D04() << 12) & 0x3000) | (WmGetCamMode() << 14);
+    WmSetLe16(&Savemap.memory_bank_4[0xF8],
+              (WmGetRealCamRot() & 0xFFF) | ((func_800A1D04() << 12) & 0x3000) | (WmGetCamMode() << 14));
     Savemap.memory_bank_4[0xFD] = WmGetModelIdFromPcEntity();
     if (Savemap.memory_bank_4[0xFD] == 3 && func_800A92F8(WmScriptGetTopFromStoreStack() & 0xFF) != 0) {
         Savemap.memory_bank_4[0xFD] = 43;
     }
     func_800ADA08();
     Savemap.memory_bank_4[0xFE] = WmGetWmId();
-    *(s32*)&Savemap.memory_bank_4[0xF4] = func_800B3350();
-    *(s16*)&Savemap.memory_bank_4[0xB6] = func_800A7E7C();
+    WmSetLe32(&Savemap.memory_bank_4[0xF4], func_800B3350());
+    WmSetLe16(&Savemap.memory_bank_4[0xB6], func_800A7E7C());
     if (Savemap.memory_bank_4[0xFE] == 3) {
         Savemap.memory_bank_4[0xFB] = func_800B32F0();
         for (i = 0, entityPos = (s32*)&Savemap.memory_bank_4[0xE8]; i < 3; i++, entityPos++) {
             if (WmSetActiveEntityWithModelId(i + 21) != 0) {
                 WmGetPosFromActiveEntity(&pos);
-                *entityPos = (u16)pos.vx | (pos.vz << 16);
+                WmSetLe32(entityPos, (u16)pos.vx | (pos.vz << 16));
             } else {
-                *entityPos = 0;
+                WmSetLe32(entityPos, 0);
             }
         }
     }
@@ -9115,7 +9115,7 @@ static void GetSavedParams(s32* arg0, s32* arg1, s32* arg2) {
         }
         *arg2 = flags;
     }
-    *(u16*)&Savemap.memory_bank_1[0x1E] |= 0x300;
+    WmSetLe16(&Savemap.memory_bank_1[0x1E], WmGetLe16(&Savemap.memory_bank_1[0x1E]) | 0x300);
     WmWriteSavemap();
 }
 
@@ -9468,13 +9468,13 @@ s32 func_800B7C7C(void) {
                         } else if (roll < (sum += set->normal[5])) {
                             scene = set->normal[5] & 0x3FF;
                         }
-                    } while (retry++ < 1 && scene == *(u16*)&Savemap.memory_bank_4[0xB4]);
+                    } while (retry++ < 1 && scene == WmGetLe16(&Savemap.memory_bank_4[0xB4]));
                 }
             }
         }
     }
     if (scene != -1) {
-        *(u16*)&Savemap.memory_bank_4[0xB4] = scene;
+        WmSetLe16(&Savemap.memory_bank_4[0xB4], scene);
         func_800B63E0(1);
         PlayMusicTrack(chocobo ? 5 : 4);
     }
@@ -11093,7 +11093,7 @@ void func_800BCA78(SVECTOR* vertices, s32 nearDepth) {
         gte_stsz(&depth);
         gte_stsxy2(&sxy);
         depth >>= 2;
-        screenX = sxy;
+        screenX = WM_SXY_X(sxy);
     }
 }
 #endif
@@ -11171,12 +11171,19 @@ void func_800BCB2C(void) {
 projectTriple: {
     gte_ldv3c(screen);
     triplesRemaining--;
+#ifdef PLATFORM_PSYZ
+    // The PS1 code tells the first pass from the low half of the scratchpad address,
+    // which is zero only at 0x1F800000. Natively the scratchpad is an array, and the
+    // first pass would store flags into the memory before it.
+    firstXY = triplesRemaining != 41;
+#else
     firstXY = (u16)(unsigned long)screen;
+#endif
     gte_rtpt_b();
     if (firstXY != 0) {
-        firstXY = *(u32*)&screen[-3].x;
-        secondXY = *(u32*)&screen[-2].x;
-        thirdXY = *(u32*)&screen[-1].x;
+        firstXY = WM_SXY_PS1(*(u32*)&screen[-3].x);
+        secondXY = WM_SXY_PS1(*(u32*)&screen[-2].x);
+        thirdXY = WM_SXY_PS1(*(u32*)&screen[-1].x);
         // Dead conditions.
         firstLessSecond = firstXY < secondXY;
         secondEqualsThird = secondXY == thirdXY;
