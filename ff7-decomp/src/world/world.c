@@ -11171,7 +11171,14 @@ void func_800BCB2C(void) {
 projectTriple: {
     gte_ldv3c(screen);
     triplesRemaining--;
+#ifdef PLATFORM_PSYZ
+    // The PS1 code tells the first pass from the low half of the scratchpad address,
+    // which is zero only at 0x1F800000. Natively the scratchpad is an array, and the
+    // first pass would store flags into the memory before it.
+    firstXY = triplesRemaining != 41;
+#else
     firstXY = (u16)(unsigned long)screen;
+#endif
     gte_rtpt_b();
     if (firstXY != 0) {
         firstXY = WM_SXY_PS1(*(u32*)&screen[-3].x);
