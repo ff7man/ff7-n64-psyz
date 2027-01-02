@@ -33,53 +33,55 @@ static inline int sign4(int n) { return (n & 0x8) ? (n - 0x10) : n; }
 //                               high nibble = filter index (clamped 0..4)
 //   block[1]    = flags: bit0 = loop-end, bit1 = repeat, bit2 = loop-start
 //   block[2..15]= 14 bytes of 4-bit nibbles (low nibble first)
-static inline void spu_adpcm_decode_block(
-    const unsigned char block[ADPCM_BLOCK_BYTES], short* hist1, short* hist2,
-    short out[ADPCM_BLOCK_SAMPLES], u8* flags_out) {
-    static const int pos[5] = {0, 60, 115, 98, 122};
-    static const int neg[5] = {0, 0, -52, -55, -60};
+#if defined(__GNUC__)
+#define SPU_FORCE_INLINE static inline __attribute__((always_inline))
+#define SPU_RARE(x) __builtin_expect(!!(x), 0)
+#else
+#define SPU_FORCE_INLINE static inline
+#define SPU_RARE(x) (x)
+#endif
 
-    int shift_in = block[0] & 0x0F;
-    int shift = (shift_in > 12) ? 9 : (12 - shift_in);
-    int filter = (block[0] >> 4) & 0x07;
-    if (filter > 4)
-        filter = 4;
-    int f0 = pos[filter];
-    int f1 = neg[filter];
-    if (flags_out)
-        *flags_out = block[1];
-
+// f0/f1 are compile-time constants in each instance, so the predictor is a few
+// shifts and adds instead of two VR4300 multiplies per sample.
+SPU_FORCE_INLINE void spu_adpcm_filter(
+    const unsigned char* data, int rshift, int f0, int f1, short* hist1,
+    short* hist2, short* out) {
     int prev = *hist1;
     int prev2 = *hist2;
-    int rshift = 28 - shift;
-    if (filter == 0) {
-        for (int i = 0; i < 14; i++) {
-            uint32_t byte = block[2 + i];
-            int s0 = ((int32_t)(byte << 28)) >> rshift;
-            int s1 = ((int32_t)(byte << 24)) >> rshift;
-            out[i * 2 + 0] = (short)s0;
-            out[i * 2 + 1] = (short)s1;
-        }
-        prev2 = out[26];
-        prev = out[27];
-    } else {
-        for (int i = 0; i < 14; i++) {
-            uint32_t byte = block[2 + i];
-            int s0 = (((int32_t)(byte << 28)) >> rshift) + ((prev * f0 + prev2 * f1) >> 6);
-            short fin0 = clamp16(s0);
-            prev2 = prev;
-            prev = fin0;
-            out[i * 2 + 0] = fin0;
-
-            int s1 = (((int32_t)(byte << 24)) >> rshift) + ((prev * f0 + prev2 * f1) >> 6);
-            short fin1 = clamp16(s1);
-            prev2 = prev;
-            prev = fin1;
-            out[i * 2 + 1] = fin1;
-        }
+    for (int i = 0; i < 14; i++) {
+        uint32_t byte = data[i];
+        int s0 = (((int32_t)(byte << 28)) >> rshift) +
+                 ((prev * f0 + prev2 * f1) >> 6);
+        if (SPU_RARE(s0 != (short)s0))
+            s0 = s0 < 0 ? -32768 : 32767;
+        int s1 = (((int32_t)(byte << 24)) >> rshift) +
+                 ((s0 * f0 + prev * f1) >> 6);
+        if (SPU_RARE(s1 != (short)s1))
+            s1 = s1 < 0 ? -32768 : 32767;
+        out[i * 2 + 0] = (short)s0;
+        out[i * 2 + 1] = (short)s1;
+        prev2 = s0;
+        prev = s1;
     }
     *hist1 = (short)prev;
     *hist2 = (short)prev2;
+}
+
+static inline void spu_adpcm_decode_block(
+    const unsigned char block[ADPCM_BLOCK_BYTES], short* hist1, short* hist2,
+    short out[ADPCM_BLOCK_SAMPLES], u8* flags_out) {
+    int shift_in = block[0] & 0x0F;
+    int rshift = shift_in > 12 ? 19 : 16 + shift_in;
+    if (flags_out)
+        *flags_out = block[1];
+    const unsigned char* d = block + 2;
+    switch ((block[0] >> 4) & 0x07) {
+    case 0: spu_adpcm_filter(d, rshift, 0, 0, hist1, hist2, out); break;
+    case 1: spu_adpcm_filter(d, rshift, 60, 0, hist1, hist2, out); break;
+    case 2: spu_adpcm_filter(d, rshift, 115, -52, hist1, hist2, out); break;
+    case 3: spu_adpcm_filter(d, rshift, 98, -55, hist1, hist2, out); break;
+    default: spu_adpcm_filter(d, rshift, 122, -60, hist1, hist2, out); break;
+    }
 }
 
 typedef enum {
@@ -218,38 +220,91 @@ static inline short spu_voice_step(
 }
 
 #ifdef N64
-// Advance the voice by one 16.0 kHz output tick using O(1) intra-block jump + 2-tap linear interpolation
-static inline short spu_voice_step_16000(
-    VoiceState* vs, unsigned sinc, const u8* ram) {
-    unsigned steps = vs->spos >> 16;
-    if (steps) {
-        if (!vs->needs_decode && (unsigned)vs->sample_idx + steps <= ADPCM_BLOCK_SAMPLES) {
-            unsigned end = (unsigned)vs->sample_idx + steps;
-            vs->sample_idx = (u8)end;
-            vs->spos &= 0xFFFFu;
-            if (steps == 1u) {
-                vs->gwin[vs->gpos & 3] = vs->samples[end - 1];
-                vs->gpos = (vs->gpos + 1) & 3;
-            } else {
-                vs->gwin[(vs->gpos + 2) & 3] = vs->samples[end - 2];
-                vs->gwin[(vs->gpos + 3) & 3] = vs->samples[end - 1];
-            }
+// Run one voice for `chunk` ticks at 16.0 kHz (2-tap linear interpolation),
+// adding it into the stereo buffer `mix`, or only advancing it if mix is NULL.
+// The pitch counter and the two interpolation taps stay in registers; the
+// envelope advances every 8th tick.
+static inline void spu_voice_envelope_step_22(VoiceState* vs);
+
+// Block refills and loop/end flags are rare next to output samples, so keep one
+// out-of-line copy of the decoder instead of one in every mixer loop.
+static __attribute__((noinline)) int spu_voice_fetch(
+    VoiceState* vs, const u8* ram) {
+    return spu_voice_decode_one_sample(vs, ram);
+}
+
+// Consume `steps` source samples, keeping the last two in g1/g2. Returns 0 if
+// the voice reached its end.
+static inline __attribute__((always_inline)) int spu_voice_consume(
+    VoiceState* vs, const u8* ram, unsigned steps, int* g1, int* g2) {
+    while (steps) {
+        unsigned idx = vs->sample_idx;
+        unsigned take = ADPCM_BLOCK_SAMPLES - idx;
+        if (!vs->needs_decode && take) {
+            if (take > steps)
+                take = steps;
+            idx += take;
+            steps -= take;
+            vs->sample_idx = (u8)idx;
+            *g1 = (take == 1u) ? *g2 : vs->samples[idx - 2];
+            *g2 = vs->samples[idx - 1];
         } else {
-            while (vs->spos >= 0x10000) {
-                if (!spu_voice_decode_one_sample(vs, ram)) {
-                    vs->spos = 0;
-                    break;
-                }
-                vs->spos -= 0x10000;
-            }
+            int live = spu_voice_fetch(vs, ram);
+            *g1 = *g2;
+            *g2 = live ? vs->samples[vs->sample_idx - 1] : 0;
+            if (!live)
+                return 0;
+            steps--;
         }
     }
+    return 1;
+}
 
+static inline __attribute__((always_inline)) void spu_voice_run_16000(
+    VoiceState* vs, unsigned sinc, const u8* ram, int vol_l, int vol_r,
+    int32_t* mix, int chunk) {
+    unsigned spos = vs->spos;
     int g1 = vs->gwin[(vs->gpos + 2) & 3];
     int g2 = vs->gwin[(vs->gpos + 3) & 3];
-    int frac = (int)((vs->spos >> 8) & 0xFFu);
-    vs->spos += sinc;
-    return (short)(g1 + (((g2 - g1) * frac) >> 8));
+
+    // one envelope step per block of 8 output samples
+    for (int i = 0; i < chunk && vs->active; i += 8) {
+        int n = chunk - i < 8 ? chunk - i : 8;
+        spu_voice_envelope_step_22(vs);
+        int env = (vs->env_state == ADSR_OFF) ? 0 : vs->env_vol;
+        if (!vs->active)
+            n = 1;
+
+        if (!mix || !env) {
+            // nothing audible: move the sample position in one go
+            unsigned last = spos + sinc * (unsigned)(n - 1);
+            if (!spu_voice_consume(vs, ram, last >> 16, &g1, &g2))
+                last = 0;
+            spos = (last & 0xFFFFu) + sinc;
+            continue;
+        }
+
+
+        int32_t* out = &mix[i * 2];
+        do {
+            int live = 1;
+            if (spos >> 16) {
+                live = spu_voice_consume(vs, ram, spos >> 16, &g1, &g2);
+                spos = live ? spos & 0xFFFFu : 0;
+            }
+            int s = (short)(g1 + (((g2 - g1) * (int)((spos >> 8) & 0xFFu)) >> 8));
+            spos += sinc;
+            int scaled = (s * env) >> 15;
+            out[0] += (scaled * vol_l) >> 15;
+            out[1] += (scaled * vol_r) >> 15;
+            out += 2;
+            if (!live)
+                break;
+        } while (--n);
+    }
+    vs->spos = spos;
+    vs->gwin[(vs->gpos + 2) & 3] = (short)g1;
+    vs->gwin[(vs->gpos + 3) & 3] = (short)g2;
 }
 #endif
 

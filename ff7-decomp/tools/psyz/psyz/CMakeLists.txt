@@ -297,6 +297,69 @@ elseif(N64)
     list(APPEND PSYZ_SOURCES src/n64/n64_gpu.c)
     list(APPEND PSYZ_SOURCES src/n64/n64_file.c)
     list(APPEND PSYZ_SOURCES src/n64/n64_cd.c)
+    option(FF7_SPU_RSP "Mix the SPU voices on the RSP" ON)
+    option(FF7_SPU_COMPARE "Run the C and RSP voice mixers and log differences" OFF)
+    # RSP microcode src/n64/<name>.S, same steps as the "rsp*.S" rule in
+    # libdragon's n64.mk; extra arguments are headers it depends on
+    macro(psyz_n64_ucode name)
+        # RSP microcode: same steps as the "rsp*.S" rule in libdragon's n64.mk
+        set(_ucode ${CMAKE_CURRENT_BINARY_DIR}/${name})
+        set(_sym _binary_${name})
+        set(_wrap)
+        # the custom command does not inherit the C compile definitions
+        set(_defs)
+        if(FF7_RSP_MODELS_CHECK)
+            set(_defs -DFF7_RSP_MODELS_CHECK)
+        endif()
+        foreach(sec text data meta)
+            list(APPEND _wrap
+                COMMAND ${N64_INST}/bin/mips64-elf-objcopy -O binary -j .${sec}
+                    ${name}.elf ${name}.${sec}.bin)
+        endforeach()
+        # .meta is empty for this overlay but must not have zero size
+        list(APPEND _wrap COMMAND sh -c
+            "[ -s ${name}.meta.bin ] || printf '\\0' > ${name}.meta.bin")
+        foreach(sec text data meta)
+            list(APPEND _wrap
+                COMMAND ${N64_INST}/bin/mips64-elf-objcopy -I binary
+                    -O elf32-bigmips -B mips4300
+                    --redefine-sym ${_sym}_${sec}_bin_start=${name}_${sec}_start
+                    --redefine-sym ${_sym}_${sec}_bin_end=${name}_${sec}_end
+                    --redefine-sym ${_sym}_${sec}_bin_size=${name}_${sec}_size
+                    --set-section-alignment .data=16 --rename-section .text=.data
+                    ${name}.${sec}.bin ${name}.${sec}.o)
+        endforeach()
+        add_custom_command(
+            OUTPUT ${_ucode}.o
+            COMMAND ${CMAKE_C_COMPILER} -march=mips1 -mabi=32 -Wa,--fatal-warnings
+                -I${N64_INST}/mips64-elf/include -DLIBDRAGON_PREVIEW=2 -g ${_defs}
+                -L${N64_INST}/mips64-elf/lib -nostartfiles -Wl,-Trsp.ld
+                -Wl,--gc-sections -o ${name}.elf
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/n64/${name}.S
+            ${_wrap}
+            COMMAND ${N64_INST}/bin/mips64-elf-ld -relocatable ${name}.text.o
+                ${name}.data.o ${name}.meta.o -o ${name}.o
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/n64/${name}.S
+                ${ARGN}
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            VERBATIM)
+        list(APPEND PSYZ_SOURCES ${_ucode}.o)
+    endmacro()
+    if(FF7_RSP_MODELS)
+        psyz_n64_ucode(rsp_btlmodel ${CMAKE_CURRENT_SOURCE_DIR}/src/n64/rsp_btlmodel.h)
+    endif()
+    if(FF7_SPU_RSP)
+        psyz_n64_ucode(rsp_psxspu ${CMAKE_CURRENT_SOURCE_DIR}/src/n64/psxspu_rsp.h)
+        add_compile_definitions(FF7_SPU_RSP)
+        if(FF7_SPU_COMPARE)
+            add_compile_definitions(FF7_SPU_COMPARE)
+        endif()
+    endif()
+    option(FF7_PROFILE "Log a sampling profile and frame counters" OFF)
+    if(FF7_PROFILE)
+        list(APPEND PSYZ_SOURCES src/n64/n64_prof.c)
+        add_compile_definitions(FF7_PROFILE)
+    endif()
     list(APPEND PSYZ_SOURCES src/platform/sdl3_software.c)
     list(APPEND PSYZ_SOURCES src/psyz/psyz_spu.c)
 elseif(PSP)

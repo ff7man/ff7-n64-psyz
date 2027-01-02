@@ -221,6 +221,14 @@ static void GPU_Enqueue(u_long* packets) {
                 break;
             }
             env = (DR_ENV*)nextPrim(env);
+#ifdef N64
+            // A list damaged by an overrun would send the walker through random
+            // memory and hang the game: drop the rest of this frame instead.
+            if (((u_long)env & 0xFF800003) != 0x80000000 || env->len > 0xFF) {
+                WARNF("damaged drawing list at %08X", (unsigned)(u_long)env);
+                break;
+            }
+#endif
         }
         Draw_FlushBuffer();
         return;

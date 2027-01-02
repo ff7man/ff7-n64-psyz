@@ -92,6 +92,14 @@ typedef struct {
     /* 0xA */ u16 clut;
 } EndingFramePart; // size:0xC
 
+// The low byte of the next script halfword. The N64 is big-endian, so a byte
+// pointer would read the high byte there and draw every sprite black.
+#ifdef N64
+#define ENDING_SCRIPT_BYTE() ((u8)*g_endingScriptPc++)
+#else
+#define ENDING_SCRIPT_BYTE() (*(u8*)g_endingScriptPc++)
+#endif
+
 static s16 script_intro_credits[] = {
     0x0008, 0x0140, 0x00F0, 0x0200, 0x0000, 0x0000, 0x0040, 0x0010, 0x0002, 0x000A, 0x001E, 0x0009, 0x0001, 0x001A,
     0x00C0, 0x007F, 0x0000, 0x0001, 0x0002, 0x0003, 0x0014, 0x0005, 0x0015, 0x0015, 0x0000, 0xA001, 0x0016, 0x0000,
@@ -1072,9 +1080,9 @@ s32 EndingOpSetSprite(void) {
     g_endingSprites[id].body.obj.pos.vx = g_endingSprites[id].fixedX = *g_endingScriptPc++;
     g_endingSprites[id].body.obj.pos.vy = g_endingSprites[id].fixedY = *g_endingScriptPc++;
     g_endingSprites[id].body.obj.pos.vz = g_endingSprites[id].fixedZ = *g_endingScriptPc++;
-    g_endingSprites[id].r = *(u8*)g_endingScriptPc++;
-    g_endingSprites[id].g = *(u8*)g_endingScriptPc++;
-    g_endingSprites[id].b = *(u8*)g_endingScriptPc++;
+    g_endingSprites[id].r = ENDING_SCRIPT_BYTE();
+    g_endingSprites[id].g = ENDING_SCRIPT_BYTE();
+    g_endingSprites[id].b = ENDING_SCRIPT_BYTE();
     g_endingSprites[id].fixedX <<= 12;
     g_endingSprites[id].fixedY <<= 12;
     g_endingSprites[id].fixedZ <<= 12;
@@ -1292,10 +1300,10 @@ s32 EndingOpSetResolution(void) {
     s32 w = *g_endingScriptPc++;
     s32 h = *g_endingScriptPc++;
     s32 dist = *g_endingScriptPc++;
-    s32 r = *(u8*)g_endingScriptPc++;
-    s32 g = *(u8*)g_endingScriptPc++;
+    s32 r = ENDING_SCRIPT_BYTE();
+    s32 g = ENDING_SCRIPT_BYTE();
 
-    SetGameResolution(w, h, dist, r, g, *(u8*)g_endingScriptPc++);
+    SetGameResolution(w, h, dist, r, g, ENDING_SCRIPT_BYTE());
     StartFrame(0);
     return 1;
 }
@@ -1358,7 +1366,19 @@ s32 EndingOpAkaoCommand(void) {
     return 1;
 }
 
-s32 EndingOpWaitCdState8(void) { return func_80034410() == 8; }
+s32 EndingOpWaitCdState8(void) {
+#ifdef N64
+    // The intro's last clip (OPENMV) is not converted, so it never starts.
+    // Skip to the music fade that ends the intro, which then starts over.
+    if (func_80034410() == 0) {
+        if (g_endingScriptPc > script_intro_credits && g_endingScriptPc < script_intro_credits + 2942) {
+            g_endingScriptPc = script_intro_credits + 2942;
+        }
+        return 1;
+    }
+#endif
+    return func_80034410() == 8;
+}
 
 s32 EndingOpWaitMovieFrame(void) {
     if (D_80075D00->unk8 >= *g_endingScriptPc++) {

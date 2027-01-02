@@ -3660,8 +3660,7 @@ static s32 ModelRenderIsBackFace(s32 flags, s32 flipped, s32 hideFlat) {
 
 // The colour word of a textured polygon. It also writes the tpage halfword.
 static inline u32 N64_FastDpqByte(u32 b_sh16, s32 fc, s32 p) {
-    long long v = (long long)fc * 4096 - (long long)b_sh16;
-    s32 d = (s32)(v >> 12);
+    s32 d = fc - (s32)(b_sh16 >> 12); // b_sh16 is a byte << 16, so exact
     if (d < -0x8000) d = -0x8000;
     else if (d > 0x7FFF) d = 0x7FFF;
     s32 c = ((s32)b_sh16 + p * d) >> 16;
@@ -3772,15 +3771,75 @@ static inline s32 N64_BtlClip4(u32 xy0, u32 xy1, u32 xy2, u32 xy3) {
     return 0;
 }
 
-typedef struct {
-    u32 sxy;
-    u16 sz;
-    u8 clip;
-    u8 outcode;
-} N64BtlScreenVtx;
+static inline s32 btl_mulsh16(s32 a, s32 b) {
+    u32 lo; s32 hi;
+    asm("mult %2,%3\n\tmflo %0\n\tmfhi %1" : "=d"(lo), "=d"(hi) : "d"(a), "d"(b) : "hi", "lo");
+    return (s32)((lo >> 16) | ((u32)hi << 16));
+}
+static inline s32 btl_divide(u32 h, u32 sz) {
+    u32 z = n64_gte_clz16(sz), n = h << z, d = sz << z;
+    u32 u = g_psyz_unr_table[(d - 0x7FC0u) >> 7] + 0x101u;
+    d = (0x2000080u - d * u) >> 8;
+    d = (0x80u + d * u) >> 8;
+    u32 lo, hi;
+    asm("multu %2,%3\n\tmflo %0\n\tmfhi %1" : "=d"(lo), "=d"(hi) : "d"(n), "d"(d) : "hi", "lo");
+    u32 l = lo + 0x8000u;
+    hi += l < lo;
+    u32 r = (l >> 16) | (hi << 16);
+    return (hi >> 16) || r > 0x1FFFFu ? 0x1FFFF : (s32)r;
+}
+#include <psyz/n64_rspmodel.h> // N64BtlScreenVtx
 
 #define N64_BTL_MAX_PART_VERTS 2048
 static N64BtlScreenVtx s_btl_vtx_cache[N64_BTL_MAX_PART_VERTS];
+
+// Out of line so the matrix stays in registers.
+static __attribute__((noinline)) void N64_BtlTransformVerts(const SVECTOR* sv, u32 numVerts) {
+    const s32 m00 = g_psyz_gte.m.m[0][0], m01 = g_psyz_gte.m.m[0][1], m02 = g_psyz_gte.m.m[0][2];
+    const s32 m10 = g_psyz_gte.m.m[1][0], m11 = g_psyz_gte.m.m[1][1], m12 = g_psyz_gte.m.m[1][2];
+    const s32 m20 = g_psyz_gte.m.m[2][0], m21 = g_psyz_gte.m.m[2][1], m22 = g_psyz_gte.m.m[2][2];
+    const s32 tx = g_psyz_gte.m.t[0], ty = g_psyz_gte.m.t[1], tz = g_psyz_gte.m.t[2];
+    const u32 h = (u32)g_psyz_gte.h;
+    const s32 ofx = g_psyz_gte.ofx, ofy = g_psyz_gte.ofy;
+
+    for (u32 v = 0; v < numVerts; v++) {
+        s32 vx = sv[v].vx, vy = sv[v].vy, vz = sv[v].vz;
+        s32 ir1 = tx + ((m00 * vx + m01 * vy + m02 * vz) >> 12);
+        s32 ir2 = ty + ((m10 * vx + m11 * vy + m12 * vz) >> 12);
+        s32 sz = tz + ((m20 * vx + m21 * vy + m22 * vz) >> 12);
+        u8 clip = 0;
+        if ((u32)(ir1 + 0x8000) > 0xFFFFu) ir1 = ir1 < 0 ? -0x8000 : 0x7FFF;
+        if ((u32)(ir2 + 0x8000) > 0xFFFFu) ir2 = ir2 < 0 ? -0x8000 : 0x7FFF;
+        if ((u32)sz > 0xFFFFu) { sz = sz < 0 ? 0 : 0xFFFF; clip = 1; }
+        s32 div;
+        if (h >= (u32)sz * 2u) {
+            div = 0x1FFFF;
+            clip = 1;
+        } else {
+            div = btl_divide(h, (u32)sz);
+        }
+        s32 sx = ofx + btl_mulsh16(div, ir1);
+        s32 sy = ofy + btl_mulsh16(div, ir2);
+        if ((u32)(sx + 0x400) > 0x7FFu) sx = sx < 0 ? -0x400 : 0x3FF;
+        if ((u32)(sy + 0x400) > 0x7FFu) sy = sy < 0 ? -0x400 : 0x3FF;
+        s_btl_vtx_cache[v].sxy = N64_GTE_PACK_XY(sx, sy);
+        asm("" : : : "memory"); // keep GCC from merging the two stores into sd
+        s_btl_vtx_cache[v].zf = ((u32)sz << 16) | ((u32)clip << 8) |
+            (u8)((sx < 0) | ((sx >= 320) << 1) | ((sy < 0) << 2) | ((sy >= 166) << 3));
+    }
+}
+#endif
+
+#if defined(N64) && defined(FF7_RSP_MODELS)
+// The ordering table bucket for a whole part, from the depth of its centre
+static __attribute__((noinline)) u32 N64_BtlPartBucket(const int center[3], s32 shift) {
+    const s32 z = g_psyz_gte.m.t[2] + ((g_psyz_gte.m.m[2][0] * center[0] + g_psyz_gte.m.m[2][1] * center[1] +
+                                       g_psyz_gte.m.m[2][2] * center[2]) >> 12);
+    s32 sz = z < 0 ? 0 : z > 0xFFFF ? 0xFFFF : z;
+    s32 otz = (g_psyz_gte.zsf3 * sz * 3) >> 12;
+    if (otz < 0) otz = 0; else if (otz > 0xFFFF) otz = 0xFFFF;
+    return (u32)otz >> shift;
+}
 #endif
 
 void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
@@ -3825,13 +3884,31 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
             flipped = ~flipped;
         }
 
+        // The RSP takes the Gouraud faces of the parts it can draw; only
+        // textured faces are then left for the CPU.
+        s32 onRsp = 0;
+        u32 partBucket = 0; // ordering table entry of the RSP packet
+#ifdef FF7_RSP_MODELS
+        {
+            int textured = 0, center[3];
+            onRsp = N64_RspModelInfo(desc->model, flags, color, &textured, center);
+            if (onRsp) {
+                partBucket = N64_BtlPartBucket(center, shift);
+#ifndef FF7_RSP_MODELS_CHECK
+                if (!textured) {
+                    int faces;
+                    prim = N64_RspModelSubmit(desc->model, flags, flipped != 0,
+                                              (unsigned long*)&table[partBucket], prim, &faces);
+                    D_800D3544 = numRead + faces;
+                    D_800D3546 = numDrawn + faces;
+                    return prim;
+                }
+#endif
+            }
+        }
+#endif
+
         if (numVerts > 0 && numVerts <= N64_BTL_MAX_PART_VERTS) {
-            const s32 m00 = g_psyz_gte.m.m[0][0], m01 = g_psyz_gte.m.m[0][1], m02 = g_psyz_gte.m.m[0][2];
-            const s32 m10 = g_psyz_gte.m.m[1][0], m11 = g_psyz_gte.m.m[1][1], m12 = g_psyz_gte.m.m[1][2];
-            const s32 m20 = g_psyz_gte.m.m[2][0], m21 = g_psyz_gte.m.m[2][1], m22 = g_psyz_gte.m.m[2][2];
-            const s32 tx = g_psyz_gte.m.t[0], ty = g_psyz_gte.m.t[1], tz = g_psyz_gte.m.t[2];
-            const u32 h = (u32)g_psyz_gte.h;
-            const s32 ofx = g_psyz_gte.ofx, ofy = g_psyz_gte.ofy;
             const s32 zsf3 = (s32)g_psyz_gte.zsf3;
             const s32 zsf4 = (s32)g_psyz_gte.zsf4;
             const s32 noCull = (flags & MODEL_NO_CULL);
@@ -3839,36 +3916,24 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
             const SVECTOR* sv = (const SVECTOR*)vertices;
             s32 count, i;
 
-            for (u32 v = 0; v < numVerts; v++) {
-                s32 vx = sv[v].vx, vy = sv[v].vy, vz = sv[v].vz;
-                s32 ir1 = tx + ((m00 * vx + m01 * vy + m02 * vz) >> 12);
-                s32 ir2 = ty + ((m10 * vx + m11 * vy + m12 * vz) >> 12);
-                s32 sz = tz + ((m20 * vx + m21 * vy + m22 * vz) >> 12);
-                u8 clip = 0;
-                if (ir1 < -0x8000) ir1 = -0x8000; else if (ir1 > 0x7FFF) ir1 = 0x7FFF;
-                if (ir2 < -0x8000) ir2 = -0x8000; else if (ir2 > 0x7FFF) ir2 = 0x7FFF;
-                if (sz < 0) { sz = 0; clip = 1; }
-                else if (sz > 0xFFFF) { sz = 0xFFFF; clip = 1; }
-                s32 div;
-                if (h >= (u32)sz * 2u) {
-                    div = 0x1FFFF;
-                    clip = 1;
-                } else {
-                    div = n64_gte_divide_u16(h, (u32)sz);
-                }
-                s32 sx = ofx + (s32)(((long long)div * ir1) >> 16);
-                s32 sy = ofy + (s32)(((long long)div * ir2) >> 16);
-                if (sx < -0x400) sx = -0x400; else if (sx > 0x3FF) sx = 0x3FF;
-                if (sy < -0x400) sy = -0x400; else if (sy > 0x3FF) sy = 0x3FF;
-                s_btl_vtx_cache[v].sxy = N64_GTE_PACK_XY(sx, sy);
-                s_btl_vtx_cache[v].sz = (u16)sz;
-                s_btl_vtx_cache[v].clip = clip;
-                s_btl_vtx_cache[v].outcode = (u8)((sx < 0) | ((sx >= 320) << 1) | ((sy < 0) << 2) | ((sy >= 166) << 3));
+            N64_BtlTransformVerts(sv, numVerts);
+#ifdef FF7_RSP_MODELS_CHECK
+            if (onRsp) {
+                N64_RspModelCheck(desc->model, flags, flipped, s_btl_vtx_cache);
+                onRsp = 0; // the CPU path draws, as without FF7_RSP_MODELS
             }
+#endif
 
             if (!(flags & MODEL_PRIM_TPAGE)) {
                 tpage += ((s16*)entry)[1] & 0x19F;
             }
+
+            // Colour word without a depth cue blend: no call needed.
+            const s32 plainCol = !(flags & MODEL_PRIM_TPAGE) &&
+                                 (!(flags & MODEL_DEPTH_CUE) || (flags & MODEL_NO_DEPTH_CUE) || !(color & 0xFFFF));
+            const u32 greyMask = (flags & MODEL_DEPTH_CUE) ? 0xFF : 0;
+            const u32 greyFixed = (flags & MODEL_DEPTH_CUE) ? 0 : (color & 0xFF);
+            const u32 packetMask = (flags & MODEL_PRIM_PACKET_BITS) ? 0xFF : 0;
 
             // 1. Textured triangles
             count = ((s16*)entry)[0];
@@ -3881,7 +3946,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 const N64BtlScreenVtx* v0 = &s_btl_vtx_cache[(u16)tri->vertex[0] >> 3];
                 const N64BtlScreenVtx* v1 = &s_btl_vtx_cache[(u16)tri->vertex[1] >> 3];
                 const N64BtlScreenVtx* v2 = &s_btl_vtx_cache[(u16)tri->vertex[2] >> 3];
-                if ((v0->clip | v1->clip | v2->clip) || (v0->outcode & v1->outcode & v2->outcode)) continue;
+                if (((v0->zf | v1->zf | v2->zf) & 0x100) || (v0->zf & v1->zf & v2->zf & 0xF)) continue;
                 u32 sxy0 = v0->sxy, sxy1 = v1->sxy, sxy2 = v2->sxy;
                 if (!noCull) {
                     s32 opz = N64_BtlNormalClip(sxy0, sxy1, sxy2);
@@ -3890,14 +3955,21 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 *(u32*)&poly->x0 = sxy0;
                 *(u32*)&poly->x1 = sxy1;
                 *(u32*)&poly->x2 = sxy2;
-                s32 otz = (zsf3 * (s32)((u32)v0->sz + v1->sz + v2->sz)) >> 12;
+                s32 otz = (zsf3 * (s32)((u32)(v0->zf >> 16) + (v1->zf >> 16) + (v2->zf >> 16))) >> 12;
                 if (otz < 0) otz = 0; else if (otz > 0xFFFF) otz = 0xFFFF;
                 setlen(poly, 7);
                 addPrim(&table[otz >> shift], poly);
+                if (onRsp && (u32)(otz >> shift) > partBucket) partBucket = otz >> shift;
                 *(u32*)&poly->u0 = N64_PackPolyUvClut(tri->uv0Clut + clut + uvOffset);
                 *(u16*)&poly->u1 = __builtin_bswap16((u16)(tri->uv1 + uvOffset));
                 *(u16*)&poly->u2 = __builtin_bswap16((u16)(tri->uv2 + uvOffset));
-                *(u32*)&poly->r0 = ModelRenderTexturedColor(flags, color, tri->attr, 0x24000000, tpage, &poly->tpage);
+                if (plainCol) {
+                    poly->tpage = tpage;
+                    *(u32*)&poly->r0 = ((tri->attr & greyMask) | greyFixed) * 0x01010100u |
+                                       (((u32)tri->attr >> 8) & packetMask) | semiBit | (0x24000000 >> 24);
+                } else {
+                    *(u32*)&poly->r0 = ModelRenderTexturedColor(flags, color, tri->attr, 0x24000000, tpage, &poly->tpage);
+                }
                 prim = poly + 1;
                 numDrawn++;
             }
@@ -3914,7 +3986,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 const N64BtlScreenVtx* v1 = &s_btl_vtx_cache[(u16)quad->vertex[1] >> 3];
                 const N64BtlScreenVtx* v2 = &s_btl_vtx_cache[(u16)quad->vertex[2] >> 3];
                 const N64BtlScreenVtx* v3 = &s_btl_vtx_cache[(u16)quad->vertex[3] >> 3];
-                if ((v0->clip | v1->clip | v2->clip) || (v0->outcode & v1->outcode & v2->outcode & v3->outcode)) continue;
+                if (((v0->zf | v1->zf | v2->zf) & 0x100) || (v0->zf & v1->zf & v2->zf & v3->zf & 0xF)) continue;
                 u32 sxy0 = v0->sxy, sxy1 = v1->sxy, sxy2 = v2->sxy;
                 if (!noCull) {
                     s32 opz = N64_BtlNormalClip(sxy0, sxy1, sxy2);
@@ -3925,21 +3997,28 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 *(u32*)&poly->x1 = sxy1;
                 *(u32*)&poly->x2 = sxy2;
                 *(u32*)&poly->x3 = sxy3;
-                s32 otz = (zsf4 * (s32)((u32)v0->sz + v1->sz + v2->sz + v3->sz)) >> 12;
+                s32 otz = (zsf4 * (s32)((u32)(v0->zf >> 16) + (v1->zf >> 16) + (v2->zf >> 16) + (v3->zf >> 16))) >> 12;
                 if (otz < 0) otz = 0; else if (otz > 0xFFFF) otz = 0xFFFF;
                 setlen(poly, 9);
                 addPrim(&table[otz >> shift], poly);
+                if (onRsp && (u32)(otz >> shift) > partBucket) partBucket = otz >> shift;
                 *(u32*)&poly->u0 = N64_PackPolyUvClut(quad->uv0Clut + clut + uvOffset);
                 *(u16*)&poly->u1 = __builtin_bswap16((u16)(quad->uv1 + uvOffset));
                 *(u16*)&poly->u2 = __builtin_bswap16((u16)(quad->uv2 + uvOffset));
                 *(u16*)&poly->u3 = __builtin_bswap16((u16)(quad->uv3 + uvOffset));
-                *(u32*)&poly->r0 = ModelRenderTexturedColor(flags, color, quad->attr, 0x2C000000, tpage, &poly->tpage);
+                if (plainCol) {
+                    poly->tpage = tpage;
+                    *(u32*)&poly->r0 = ((quad->attr & greyMask) | greyFixed) * 0x01010100u |
+                                       (((u32)quad->attr >> 8) & packetMask) | semiBit | (0x2C000000 >> 24);
+                } else {
+                    *(u32*)&poly->r0 = ModelRenderTexturedColor(flags, color, quad->attr, 0x2C000000, tpage, &poly->tpage);
+                }
                 prim = poly + 1;
                 numDrawn += 2;
             }
 
             // 3. Gouraud triangles
-            count = ((s16*)entry)[0];
+            count = onRsp ? 0 : ((s16*)entry)[0];
             entry += 4;
             numRead += count;
             for (i = 0; i < count; i++) {
@@ -3949,7 +4028,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 const N64BtlScreenVtx* v0 = &s_btl_vtx_cache[(u16)tri->vertex[0] >> 3];
                 const N64BtlScreenVtx* v1 = &s_btl_vtx_cache[(u16)tri->vertex[1] >> 3];
                 const N64BtlScreenVtx* v2 = &s_btl_vtx_cache[(u16)tri->vertex[2] >> 3];
-                if ((v0->clip | v1->clip | v2->clip) || (v0->outcode & v1->outcode & v2->outcode)) continue;
+                if (((v0->zf | v1->zf | v2->zf) & 0x100) || (v0->zf & v1->zf & v2->zf & 0xF)) continue;
                 u32 sxy0 = v0->sxy, sxy1 = v1->sxy, sxy2 = v2->sxy;
                 if (!noCull) {
                     s32 opz = N64_BtlNormalClip(sxy0, sxy1, sxy2);
@@ -3958,7 +4037,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 *(u32*)&poly->x0 = sxy0;
                 *(u32*)&poly->x1 = sxy1;
                 *(u32*)&poly->x2 = sxy2;
-                s32 otz = (zsf3 * (s32)((u32)v0->sz + v1->sz + v2->sz)) >> 12;
+                s32 otz = (zsf3 * (s32)((u32)(v0->zf >> 16) + (v1->zf >> 16) + (v2->zf >> 16))) >> 12;
                 if (otz < 0) otz = 0; else if (otz > 0xFFFF) otz = 0xFFFF;
                 setlen(poly, 6);
                 addPrim(&table[otz >> shift], poly);
@@ -3977,7 +4056,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
             }
 
             // 4. Gouraud quads
-            count = *(s32*)entry;
+            count = onRsp ? 0 : *(s32*)entry;
             entry += 4;
             numRead += count * 2;
             for (i = 0; i < count; i++) {
@@ -3988,7 +4067,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 const N64BtlScreenVtx* v1 = &s_btl_vtx_cache[(u16)quad->vertex[1] >> 3];
                 const N64BtlScreenVtx* v2 = &s_btl_vtx_cache[(u16)quad->vertex[2] >> 3];
                 const N64BtlScreenVtx* v3 = &s_btl_vtx_cache[(u16)quad->vertex[3] >> 3];
-                if ((v0->clip | v1->clip | v2->clip) || (v0->outcode & v1->outcode & v2->outcode & v3->outcode)) continue;
+                if (((v0->zf | v1->zf | v2->zf) & 0x100) || (v0->zf & v1->zf & v2->zf & v3->zf & 0xF)) continue;
                 u32 sxy0 = v0->sxy, sxy1 = v1->sxy, sxy2 = v2->sxy;
                 if (!noCull) {
                     s32 opz = N64_BtlNormalClip(sxy0, sxy1, sxy2);
@@ -3999,7 +4078,7 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 *(u32*)&poly->x1 = sxy1;
                 *(u32*)&poly->x2 = sxy2;
                 *(u32*)&poly->x3 = sxy3;
-                s32 otz = (zsf4 * (s32)((u32)v0->sz + v1->sz + v2->sz + v3->sz)) >> 12;
+                s32 otz = (zsf4 * (s32)((u32)(v0->zf >> 16) + (v1->zf >> 16) + (v2->zf >> 16) + (v3->zf >> 16))) >> 12;
                 if (otz < 0) otz = 0; else if (otz > 0xFFFF) otz = 0xFFFF;
                 setlen(poly, 8);
                 addPrim(&table[otz >> shift], poly);
@@ -4019,6 +4098,16 @@ void* func_800D29D4(ModelRenderDesc* desc, u_long** ot, int otLen, void* prim) {
                 numDrawn += 2;
             }
 
+#if defined(FF7_RSP_MODELS) && !defined(FF7_RSP_MODELS_CHECK)
+            if (onRsp) {
+                // added last, so drawn before the textured faces in its entry
+                int faces;
+                prim = N64_RspModelSubmit(desc->model, flags, flipped != 0,
+                                          (unsigned long*)&table[partBucket], prim, &faces);
+                numRead += faces;
+                numDrawn += faces;
+            }
+#endif
             D_800D3544 = numRead;
             D_800D3546 = numDrawn;
             return prim;

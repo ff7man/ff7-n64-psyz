@@ -60,7 +60,9 @@ static surface_t* s_last_fb = NULL;
 static surface_t* s_prev_presented_fb = NULL;
 static int s_prev_presented_disp_y = -1;
 static int s_last_sprt_mode = -1;
-static u32 s_last_sprt_col = 0xFFFFFFFFu;
+// Last RGBA sent as the sprite prim colour. Wider than a colour so "unknown" cannot match opaque white.
+#define SPRT_COL_UNKNOWN UINT64_MAX
+static uint64_t s_last_sprt_col = SPRT_COL_UNKNOWN;
 static const surface_t* s_last_surf = NULL;
 
 static uint32_t s_mru_k1_hi = 0;
@@ -79,6 +81,12 @@ static u16 s_cur_tpage = 0;
 static u8 s_twin_and_x = 0xff, s_twin_and_y = 0xff;
 static u8 s_twin_or_x = 0, s_twin_or_y = 0;
 static u32 s_vram_gen = 1;
+// Opaque 4/8bpp polygon textures stay paletted (CI4/CI8), which makes them 2-4x
+// smaller in the texture pool. Only the polygon batcher asks for this. The
+// switch is volatile so a debugger can turn it off to compare the picture.
+static volatile int s_ci_enabled = 1;
+static int s_tex_want_ci = 0;
+static int s_mode_tlut = 0;
 
 static u16 s_boot_bars[16];
 static int s_boot_bar_max = 0;
@@ -113,6 +121,10 @@ static void MC_Free(void);
 static void MC_Capture(int P);
 static void ApplyPs1Scissor(void);
 static int N64_BgCacheCmdHandler(const unsigned long* words, int avail, void* userdata);
+#ifdef FF7_RSP_MODELS
+static int N64_RspModelCmdHandler(const unsigned long* words, int avail, void* userdata);
+static void RspModelFrameEnd(void);
+#endif
 
 static void DrawHex3x5(u16* dst, int stride, int x0, int y0, u32 val, u16 fg) {
     static const u16 font[16] = {
@@ -199,6 +211,9 @@ static void EnsureDisplay(void) {
     yuv_init();
     SoftwareRasterizer_Reset();
     Psyz_GpuRegisterCommandHandler(0xF0, N64_BgCacheCmdHandler, NULL);
+#ifdef FF7_RSP_MODELS
+    Psyz_GpuRegisterCommandHandler(0xF1, N64_RspModelCmdHandler, NULL);
+#endif
     s_display_inited = 1;
     s_last_vsync_us = (uint32_t)TICKS_TO_US(timer_ticks());
 }
@@ -249,7 +264,7 @@ static void EnsureRdpAttached(void) {
         }
         ApplyPs1Scissor();
         s_last_sprt_mode = -1;
-        s_last_sprt_col = 0xFFFFFFFFu;
+        s_last_sprt_col = SPRT_COL_UNKNOWN;
         s_last_surf = NULL;
     }
 }
@@ -544,6 +559,21 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     u16 w_key = (u16)((w & 0x3FF) | ((shrink == 2) ? 0x4000 : ((shrink == 4) ? 0x8000 : ((shrink > 4) ? 0xC000 : 0))));
     u32 twin_key = ((u32)s_twin_and_x << 24) | ((u32)s_twin_and_y << 16) | ((u32)s_twin_or_x << 8) | (u32)s_twin_or_y;
 
+    // CI textures share TMEM with their palette, so only 2KB of texels fit.
+    int ci = 0, ci_stride = 0;
+    if (s_tex_want_ci && s_ci_enabled && !is_32bit) {
+        int depth = (tpage >> 7) & 3;
+        int cw = (w + shrink - 1) / shrink;
+        int ch = (h + shrink - 1) / shrink;
+        if (depth < 2) {
+            ci_stride = ((depth == 0 ? (cw + 1) / 2 : cw) + 7) & ~7;
+            if (ci_stride * ch <= 2048) {
+                ci = depth == 0 ? 16 : 256;
+                tp |= 0x800;
+            }
+        }
+    }
+
     uint32_t cur_k1_hi = ((uint32_t)tp << 16) | (uint32_t)clut;
     uint32_t cur_k1_lo = ((uint32_t)(u16)u0 << 16) | (uint32_t)(u16)v0;
     uint32_t cur_k2_hi = ((uint32_t)w_key << 16) | (uint32_t)(u16)h;
@@ -568,6 +598,9 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     int stride_px = (dw + 3) & ~3;
     int pix_bytes = is_32bit ? 4 : 2;
     uint32_t bytes = (uint32_t)(stride_px * dh * pix_bytes);
+    if (ci) {
+        bytes = (uint32_t)(ci_stride * dh + ci * 2); // indices, then palette
+    }
     uint32_t alloc_bytes = (bytes + 15) & ~15u;
     if (alloc_bytes > TEX_POOL_LO_BYTES) {
         return NULL;
@@ -648,7 +681,34 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     int cy = (clut >> 6) & 511;
     const u16* clut_row = &vram[cy * VRAM_W];
 
-    if (is_32bit) {
+    if (ci) {
+        for (int py = 0; py < dh; py++) {
+            int vv = ((v0 + py * shrink) & s_twin_and_y) | s_twin_or_y;
+            const u16* vrow = &vram[((ty_base + (vv & 0xFF)) & 511) * VRAM_W];
+            uint8_t* drow = (uint8_t*)dst + py * ci_stride;
+            if (ci == 256) {
+                for (int px = 0; px < dw; px++) {
+                    int uu = (((u0 + px * shrink) & s_twin_and_x) | s_twin_or_x) & 0xFF;
+                    drow[px] = (uint8_t)(vrow[(tx + (uu >> 1)) & 1023] >> ((uu & 1) * 8));
+                }
+            } else {
+                for (int px = 0; px < dw; px++) {
+                    int uu = (((u0 + px * shrink) & s_twin_and_x) | s_twin_or_x) & 0xFF;
+                    int idx = (vrow[(tx + (uu >> 2)) & 1023] >> ((uu & 3) * 4)) & 15;
+                    if (px & 1) {
+                        drow[px >> 1] |= (uint8_t)idx;
+                    } else {
+                        drow[px >> 1] = (uint8_t)(idx << 4);
+                    }
+                }
+            }
+        }
+        u16* pal = (u16*)((uint8_t*)dst + ci_stride * dh);
+        for (int i = 0; i < ci; i++) {
+            u16 t = clut_row[(cx_base + i) & 1023];
+            pal[i] = t ? Bgr555ToRgba5551(t) : 0;
+        }
+    } else if (is_32bit) {
         uint32_t* dst32 = (uint32_t*)dst;
         for (int py = 0; py < dh; py++) {
             int vv = ((v0 + py * shrink) & s_twin_and_y) | s_twin_or_y;
@@ -755,7 +815,11 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     e->h = (u16)h;
     e->twin_key = twin_key;
     e->gen = s_vram_gen;
-    e->surf = surface_make(dst, is_32bit ? FMT_RGBA32 : FMT_RGBA16, (uint16_t)dw, (uint16_t)dh, (uint16_t)(stride_px * pix_bytes));
+    if (ci) {
+        e->surf = surface_make(dst, ci == 256 ? FMT_CI8 : FMT_CI4, (uint16_t)dw, (uint16_t)dh, (uint16_t)ci_stride);
+    } else {
+        e->surf = surface_make(dst, is_32bit ? FMT_RGBA32 : FMT_RGBA16, (uint16_t)dw, (uint16_t)dh, (uint16_t)(stride_px * pix_bytes));
+    }
     s_mru_k1_hi = cur_k1_hi;
     s_mru_k1_lo = cur_k1_lo;
     s_mru_k2_hi = cur_k2_hi;
@@ -1025,32 +1089,34 @@ void Draw_LoadImage(RECT* rect, u_long* p) {
         software_rasterizer.load_image((PS1_RECT*)rect, p);
         return;
     }
-    if (rect->w > 0 && rect->w <= 256 && rect->h > 0 && rect->h <= 4 &&
-        rect->x >= 0 && rect->x + rect->w <= VRAM_W && rect->y >= 0 && rect->y + rect->h <= VRAM_H) {
-        static u16 s_load_prev[4][256];
+    // The game re-sends unchanged palettes and textures (battle re-uploads 30 CLUT rows every frame),
+    // so compare first and invalidate only what differs. Framebuffer areas can be stale in VRAM, so
+    // apart from tiny uploads only rects outside them are compared.
+    int rx = rect->x, ry = rect->y, rw = rect->w, rh = rect->h;
+    if (rw > 0 && rh > 0 && rx >= 0 && rx + rw <= VRAM_W && ry >= 0 && ry + rh <= VRAM_H &&
+        ((rw <= 256 && rh <= 4) || ((rx >= 320 || ry >= 480) && rw * rh <= 16384))) {
         const u16* vram = SoftwareRasterizer_GetVram();
-        int rw = rect->w, rh = rect->h;
-        for (int dy = 0; dy < rh; dy++) {
-            memcpy(s_load_prev[dy], &vram[(rect->y + dy) * VRAM_W + rect->x], (size_t)rw * sizeof(u16));
-        }
-        software_rasterizer.load_image((PS1_RECT*)rect, p);
+        const u16* src = (const u16*)p;
         int min_dx = rw, max_dx = -1, min_dy = rh, max_dy = -1;
-        for (int dy = 0; dy < rh; dy++) {
-            const u16* cur = &vram[(rect->y + dy) * VRAM_W + rect->x];
-            for (int dx = 0; dx < rw; dx++) {
-                if (cur[dx] != s_load_prev[dy][dx]) {
-                    if (dx < min_dx) min_dx = dx;
-                    if (dx > max_dx) max_dx = dx;
-                    if (dy < min_dy) min_dy = dy;
-                    if (dy > max_dy) max_dy = dy;
-                }
+        for (int dy = 0; dy < rh; dy++, src += rw) {
+            const u16* cur = &vram[(ry + dy) * VRAM_W + rx];
+            // VRAM holds the texels byte-swapped (see the rasterizer's load_image)
+            int first = 0, last = rw - 1;
+            while (first < rw && cur[first] == __builtin_bswap16(src[first])) first++;
+            if (first == rw) {
+                continue;
             }
+            while (cur[last] == __builtin_bswap16(src[last])) last--;
+            if (first < min_dx) min_dx = first;
+            if (last > max_dx) max_dx = last;
+            if (min_dy == rh) min_dy = dy;
+            max_dy = dy;
         }
-        if (max_dx < min_dx) {
-            return; // Identical VRAM upload (e.g. unchanged palette rows): skip flush & cache invalidation
+        if (max_dx < 0) {
+            return; // Identical VRAM upload: skip flush & cache invalidation
         }
-        int cx = rect->x + min_dx;
-        int cy = rect->y + min_dy;
+        int cx = rx + min_dx;
+        int cy = ry + min_dy;
         int cw = max_dx - min_dx + 1;
         int ch = max_dy - min_dy + 1;
         MC_VramWrite(cx, cy, cw, ch, 13);
@@ -1058,6 +1124,7 @@ void Draw_LoadImage(RECT* rect, u_long* p) {
         if (cy < 240) {
             s_swirl_tex_ready = 0;
         }
+        software_rasterizer.load_image((PS1_RECT*)rect, p);
         InvalidateVramRect(cx, cy, cw, ch);
         return;
     }
@@ -1189,6 +1256,7 @@ static void SetRdpStdModeCached(int combiner_id, int alpha_cmp, bool semi, int a
     int eff_abr = semi ? (abr & 3) : 0;
     int swirl_bit = (semi && (eff_abr == 0 || eff_abr == 3) && s_swirl_tex_ready) ? 0x800 : 0;
     int key = 0x400 | swirl_bit | (combiner_id << 5) | (alpha_cmp << 4) | ((semi ? 1 : 0) << 3) | eff_abr;
+    key |= s_mode_tlut << 12;
     if (s_last_sprt_mode == key) {
         return;
     }
@@ -1203,9 +1271,12 @@ static void SetRdpStdModeCached(int combiner_id, int alpha_cmp, bool semi, int a
     if (alpha_cmp) {
         rdpq_mode_alphacompare(1);
     }
+    if (s_mode_tlut) {
+        rdpq_mode_tlut(TLUT_RGBA16);
+    }
     SetRdpBlender(semi, eff_abr);
     s_last_sprt_mode = key;
-    s_last_sprt_col = 0xFFFFFFFFu;
+    s_last_sprt_col = SPRT_COL_UNKNOWN;
 }
 
 // ---- 2D Sprite Batcher (20x15 screen-cell dependency tracking) ----
@@ -1229,6 +1300,12 @@ static inline void FastUploadTile0(const surface_t* surf) {
     tex_format_t fmt = surface_get_format(surf);
     int w = surf->width;
     int h = surf->height;
+    if (fmt == FMT_CI4 || fmt == FMT_CI8) {
+        rdpq_tex_upload(TILE0, surf, NULL);
+        rdpq_tex_upload_tlut((uint16_t*)((uint8_t*)surf->buffer + surf->stride * h), 0,
+                             fmt == FMT_CI8 ? 256 : 16);
+        return;
+    }
     if ((fmt == FMT_RGBA16 || fmt == FMT_RGBA32) && (w & 3) == 0 &&
         surf->stride == (uint16_t)(w * (fmt == FMT_RGBA32 ? 4 : 2))) {
         int tmem_pitch = w * 2;
@@ -1286,9 +1363,10 @@ static void FlushSpriteBatch(void) {
                     continue;
                 }
             }
-            if (!raw_i && b->col != s_last_sprt_col) {
+            u32 rgba = (b->col << 8) | 0xFFu;
+            if (!raw_i && rgba != s_last_sprt_col) {
                 rdpq_set_prim_color(RGBA32((b->col >> 16) & 0xFF, (b->col >> 8) & 0xFF, b->col & 0xFF, 255));
-                s_last_sprt_col = b->col;
+                s_last_sprt_col = rgba;
             }
             rdpq_texture_rectangle(TILE0, b->x0, b->y0, b->x1, b->y1, (float)b->s0, (float)b->t0);
             b->surf = NULL;
@@ -1372,6 +1450,13 @@ static inline void EmitRspQuad(int tile, uint32_t tri_cmd,
     }
 }
 
+static inline void SetPolyTexMode(const surface_t* surf, bool semi, int abr) {
+    tex_format_t fmt = surface_get_format(surf);
+    s_mode_tlut = (fmt == FMT_CI4 || fmt == FMT_CI8);
+    SetRdpStdModeCached(2, 1, semi, abr);
+    s_mode_tlut = 0;
+}
+
 static void FlushPolyBatch(void) {
     int n = s_poly_batch_len;
     if (n <= 0) return;
@@ -1397,7 +1482,7 @@ static void FlushPolyBatch(void) {
                 int tile;
                 uint32_t tri_cmd;
                 if (surf) {
-                    SetRdpStdModeCached(2, 1, semi, abr);
+                    SetPolyTexMode(surf, semi, abr);
                     if (s_last_surf != surf) {
                         FastUploadTile0(surf);
                         s_last_surf = surf;
@@ -1435,7 +1520,7 @@ static void FlushPolyBatch(void) {
         int tile;
         uint32_t tri_cmd;
         if (target_surf) {
-            SetRdpStdModeCached(2, 1, semi, abr);
+            SetPolyTexMode(target_surf, semi, abr);
             if (s_last_surf != target_surf) {
                 FastUploadTile0(target_surf);
                 s_last_surf = target_surf;
@@ -1493,7 +1578,123 @@ static inline void FlushAllBatches(void) {
     if (s_poly_batch_len) FlushPolyBatch();
 }
 
+static int Draw_PushPrim_Full(u_long* words, int max_len);
+#ifdef FF7_CHECK_FAST
+volatile uint32_t g_fast_checked, g_fast_bad;
+#endif
+
+// Opaque Gouraud polygons without a texture (codes 0x30/0x38) are about three quarters of a
+// battle frame's polygons. This queues exactly what Draw_PushPrim_Full would for them, without
+// the work only textured or blended polygons need. Returns 0 to fall back to the full path.
+static inline __attribute__((always_inline)) int PushShadedPoly(const u_long* words, int max_len) {
+    const int count = (words[0] & 0x08) ? 4 : 3;
+    const int used = count * 2;
+    const int base_x = s_draw_ofs_x - s_disp_x + s_x_pad;
+    const int base_y = s_draw_ofs_y - ActiveBufferBaseY();
+    // the offsets are limited so the results always fit the RSP's range without clamping
+    if (max_len < used || !s_display_enabled || !IsUnscaledWidthMode() || s_disp_h != 240 ||
+        (unsigned)(base_x + 1000) > 2000u || (unsigned)(base_y + 1000) > 2000u) {
+        return 0;
+    }
+    int px[4], py[4];
+    int x0, x1, y0, y1;
+    for (int i = 0; i < count; i++) {
+        const uint32_t xy = words[1 + i * 2];
+        const int x = (int32_t)(xy << 5) >> 21;
+        const int y = (int32_t)(xy << 21) >> 21;
+        px[i] = x;
+        py[i] = y;
+        if (i == 0) {
+            x0 = x1 = x;
+            y0 = y1 = y;
+        } else {
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    if (x1 - x0 > 1023 || y1 - y0 > 511) {
+        return used;
+    }
+    x0 += base_x;
+    x1 += base_x;
+    y0 += base_y;
+    y1 += base_y;
+    if (x1 <= 0 || x0 >= s_fb_w || y1 <= 0 || y0 >= 240) {
+        return used;
+    }
+
+    EnsureRdpAttached();
+    if (!s_cur_fb) return used;
+    if (s_sprt_batch_len) FlushSpriteBatch();
+    if (s_poly_batch_len >= POLY_BATCH_MAX) {
+        FlushPolyBatch();
+    }
+    N64PolyBatchEntry* p = &s_poly_batch[s_poly_batch_len++];
+    p->surf = NULL;
+    p->count = (uint8_t)count;
+    p->mode_key = 0;
+
+    // 16x16 screen cells covered; x1 and y1 are positive here
+    int c0 = x0 <= 0 ? 0 : (x0 >> 4);
+    int c1 = (x1 * 4 - 1) >> 6;
+    int r0 = y0 <= 0 ? 0 : (y0 >> 4);
+    int r1 = (y1 * 4 - 1) >> 6;
+    if (c0 > 24) c0 = 24;
+    if (c1 > 24) c1 = 24;
+    if (c1 < c0) c1 = c0;
+    if (r0 > 14) r0 = 14;
+    if (r1 > 14) r1 = 14;
+    if (r1 < r0) r1 = r0;
+    p->xmask = (2u << c1) - (1u << c0);
+    p->r0 = (uint8_t)r0;
+    p->r1 = (uint8_t)r1;
+
+    for (int i = 0; i < count; i++) {
+        p->x_q2[i] = (int16_t)((px[i] + base_x) << 2);
+        p->y_q2[i] = (int16_t)((py[i] + base_y) << 2);
+        p->st[i] = 0;
+        p->rgba[i] = words[i * 2] | 0xFFu;
+    }
+    return used;
+}
+
 static int Draw_PushPrim_Impl(u_long* words, int max_len) {
+    if (max_len > 0 && (words[0] & 0xF7) == 0x30) {
+#ifdef FF7_CHECK_FAST
+        const int len0 = s_poly_batch_len;
+        const int used = PushShadedPoly(words, max_len);
+        if (used) {
+            const int pushed = s_poly_batch_len != len0;
+            N64PolyBatchEntry a;
+            if (pushed) a = s_poly_batch[--s_poly_batch_len];
+            const int len1 = s_poly_batch_len;
+            const int used2 = Draw_PushPrim_Full(words, max_len);
+            const int pushed2 = s_poly_batch_len != len1;
+            int bad = used != used2 || pushed != pushed2;
+            if (!bad && pushed) {
+                const N64PolyBatchEntry* b = &s_poly_batch[s_poly_batch_len - 1];
+                bad = a.surf != b->surf || a.xmask != b->xmask || a.r0 != b->r0 || a.r1 != b->r1 ||
+                      a.count != b->count || a.mode_key != b->mode_key;
+                for (int i = 0; i < a.count; i++) {
+                    bad |= a.x_q2[i] != b->x_q2[i] || a.y_q2[i] != b->y_q2[i] ||
+                           a.rgba[i] != b->rgba[i] || a.st[i] != b->st[i];
+                }
+            }
+            g_fast_checked++;
+            g_fast_bad += bad;
+            return used2;
+        }
+#else
+        const int used = PushShadedPoly(words, max_len);
+        if (used) return used;
+#endif
+    }
+    return Draw_PushPrim_Full(words, max_len);
+}
+
+static int Draw_PushPrim_Full(u_long* words, int max_len) {
     if (max_len <= 0) return 0;
     int code = (int)(words[0] & 0xFF);
     int textured = (code & 0x04) != 0;
@@ -1761,7 +1962,9 @@ static int Draw_PushPrim_Impl(u_long* words, int max_len) {
                 stw = (tw + shrink - 1) / shrink;
                 sth = (th + shrink - 1) / shrink;
             }
+            s_tex_want_ci = 1;
             surf = GetPs1TexSurfaceScaled(tpage, clut, umin, vmin, tw, th, shrink, tex_mode);
+            s_tex_want_ci = 0;
             if (!surf) return at;
             int uv_shift = 5 - shrink_shift;
             if (uv_shift < 0) uv_shift = 0;
@@ -2387,6 +2590,10 @@ static void PatchBgDirtyCells(const u16* vram, const uint32_t dirty_cells[15], i
     }
 }
 
+#ifdef FF7_RSP_MODELS
+#include "n64_rspmodel.inc"
+#endif
+
 static int N64_BgCacheCmdHandler(const unsigned long* words, int avail, void* userdata) {
     (void)userdata;
     MC_Break(19);
@@ -2847,7 +3054,7 @@ static void MC_Complete(void) {
     }
     ApplyPs1Scissor();
     s_last_sprt_mode = -1;
-    s_last_sprt_col = 0xFFFFFFFFu;
+    s_last_sprt_col = SPRT_COL_UNKNOWN;
     s_last_surf = NULL;
     mc.matching = 0;
     mc.hits++;
@@ -3043,6 +3250,10 @@ int Draw_PushPrim(u_long* words, int max_len) {
     return MC_Run(0, (const uint32_t*)words, 0, words, max_len, NULL, 0, 0, 0);
 }
 
+#ifdef FF7_PROFILE
+void N64_ProfFrame(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+#endif
+
 static void PresentFrame(void) {
     EnsureDisplay();
     MC_FrameEnd();
@@ -3071,8 +3282,14 @@ static void PresentFrame(void) {
         FlushAllBatches();
         s_prev_presented_fb = s_cur_fb;
         s_prev_presented_disp_y = s_disp_y;
+#ifdef FF7_RSP_MODELS
+        RspModelFrameEnd();
+#endif
         rdpq_detach_show();
         s_cur_fb = NULL;
+#ifdef FF7_PROFILE
+        N64_ProfFrame(s_prof_wait_us, s_prof_prim_us, s_prof_decode_us, s_prof_prims, s_prof_misses);
+#endif
         s_prof_prim_us = 0;
         s_prof_decode_us = 0;
         s_prof_wait_us = 0;
@@ -3280,7 +3497,34 @@ void* __wrap_malloc(size_t size) {
             return p;
         }
     }
-    return __real_malloc(size);
+    // While a movie is open, pad what goes to the newlib heap. gopher64's MI repeat mode writes up to
+    // 7 bytes past a sys_hw_memset whose length is not a multiple of 8, and the h264 decoder clears
+    // a 68-byte heap block that way: it zeroed the size of the heap's top chunk.
+    return __real_malloc(s_movie_arena_active ? size + 8 : size);
+}
+
+// wav64_open and the mixer's playback buffer are allocated with memalign, which
+// would otherwise land on the nearly full newlib heap. Only the movie soundtrack
+// is redirected to region 3, or to region 4 when that one is full (h264 leaves
+// too little of it for the mixer buffer): N64_MovieStop releases both before the
+// arena ends.
+static int s_movie_wav_opening = 0;
+static int s_movie_mixer_buf = 0;
+extern void* __real_memalign(size_t align, size_t size);
+
+void* __wrap_memalign(size_t align, size_t size) {
+    if (s_movie_wav_opening && s_movie_arena_active && align <= 64u) {
+        uint32_t aligned_sz = (uint32_t)((size + 63u) & ~63u);
+        for (int r = 3; r <= 4; r++) {
+            N64MovieUncachedRegion* reg = &s_movie_regions[r];
+            if (reg->enabled && reg->used + aligned_sz <= reg->cap) {
+                void* p = (void*)(reg->base + reg->used);
+                reg->used += aligned_sz;
+                return p;
+            }
+        }
+    }
+    return __real_memalign(align, size);
 }
 
 void __wrap_free(void* ptr) {
@@ -3288,9 +3532,11 @@ void __wrap_free(void* ptr) {
         return;
     }
     uintptr_t a = (uintptr_t)ptr;
-    const N64MovieUncachedRegion* reg = &s_movie_regions[3];
-    if (reg->base != 0 && a >= reg->base && a < reg->base + reg->cap) {
-        return;
+    for (int r = 3; r <= 4; r++) {
+        const N64MovieUncachedRegion* reg = &s_movie_regions[r];
+        if (reg->base != 0 && a >= reg->base && a < reg->base + reg->cap) {
+            return;
+        }
     }
     __real_free(ptr);
 }
@@ -3395,9 +3641,19 @@ static void N64_BlitCurrentMovieFrame(void) {
     rdpq_set_scissor(0, 0, s_cur_fb->width, s_cur_fb->height);
     yuv_blitter_run(&s_movie_blitter, &yf);
     s_last_sprt_mode = -1;
-    s_last_sprt_col = 0xFFFFFFFFu;
+    s_last_sprt_col = SPRT_COL_UNKNOWN;
     s_last_surf = NULL;
     ApplyPs1Scissor();
+}
+
+// Changing a channel's limits is how the mixer frees its buffer; the second
+// call restores the normal limits.
+static void N64_MovieReleaseMixerBuf(void) {
+    if (s_movie_mixer_buf) {
+        mixer_ch_set_limits(0, 16, 32000, 1 << 20);
+        mixer_ch_set_limits(0, 16, 32000, 0);
+        s_movie_mixer_buf = 0;
+    }
 }
 
 void N64_MovieStop(int keep_cam) {
@@ -3413,6 +3669,7 @@ void N64_MovieStop(int keep_cam) {
         wav64_close(&s_movie_wav);
         s_movie_has_wav = 0;
     }
+    N64_MovieReleaseMixerBuf();
     if (s_movie_blitter_valid) {
         yuv_blitter_free(&s_movie_blitter);
         s_movie_blitter_valid = 0;
@@ -3479,7 +3736,9 @@ int N64_MovieOpen(int movie_id, int total_frames, int mode, int vol_l, int vol_r
         N64_DataClose(wfd);
         Psyz_AudioInit();
         snprintf(rom_wav, sizeof(rom_wav), "/movie/m%03d.wav64", movie_id);
+        s_movie_wav_opening = 1;
         wav64_open(&s_movie_wav, N64_DataPath(rom_wav));
+        s_movie_wav_opening = 0;
         wav64_set_loop(&s_movie_wav, mode == 2);
         s_movie_has_wav = 1;
     }
@@ -3506,7 +3765,10 @@ int N64_MovieStartPlay(void* cam_dst) {
     N64_MovieLoadCameraFrame(0, cam_dst);
     if (s_movie_has_wav) {
         Psyz_AudioInit();
+        s_movie_wav_opening = 1;
         wav64_play(&s_movie_wav, 0);
+        s_movie_wav_opening = 0;
+        s_movie_mixer_buf = 1;
         s_movie_wav_playing = 1;
         N64_AudioPump();
     }
@@ -3539,6 +3801,7 @@ int N64_MovieSwitchToTail(void) {
         wav64_close(&s_movie_wav);
         s_movie_has_wav = 0;
     }
+    N64_MovieReleaseMixerBuf(); // before its region is reused below
     video_close(s_movie_vid);
     s_movie_vid = NULL;
     for (int r = 0; r < N64_MOVIE_NUM_REGIONS; r++) {
