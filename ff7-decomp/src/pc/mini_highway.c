@@ -7,6 +7,8 @@
 #include "../mini/highway/highway_private.h"
 #include "mini_gte.h"
 
+extern s16 D_800B43C8[][2];
+
 // The model triangles, depth-cued: the same routine as jet's JetDrawModelTris.
 POLY_G3* func_800B3BFC(JetModelDrawArgs* args) {
     JetTriangle* tri = args->tris;
@@ -78,7 +80,7 @@ static POLY_FT3* HighwayDrawQuadTri(JetQuad* quad, POLY_FT3* prim, OT_TYPE* ot, 
     *(u32*)&prim->x0 = Psyz_GteDataRead(GTE_SXY0);
     *(u32*)&prim->x1 = Psyz_GteDataRead(GTE_SXY1);
     *(u32*)&prim->x2 = Psyz_GteDataRead(GTE_SXY2);
-    *(u32*)&prim->r0 = 0x26808080;
+    *(u32*)&prim->r0 = PS1_RGBA32(0x26808080);
     *(u32*)&prim->u0 = words[7];
     *(u32*)&prim->u1 = words[8];
     *(u32*)&prim->u2 = words[9];
@@ -147,3 +149,181 @@ long PsyqCsqrt(long a) {
     }
     return PsyqCsqrtSteps(value) >> -shift;
 }
+
+#ifdef N64
+// The disc files keep their PS1 byte order: swap what highway reads as
+// halfwords or words. main loads the overlay and the assets again at every
+// launch, so this runs exactly once per load.
+static void Swap16(u32 from, u32 to) {
+    u16* p;
+
+    for (p = (u16*)from; p < (u16*)to; p++) {
+        *p = __builtin_bswap16(*p);
+    }
+}
+
+static void Swap32(void* p) { *(u32*)p = __builtin_bswap32(*(u32*)p); }
+
+// the meshes and animations that several models share are swapped once
+#define SWAP_SEEN 2048
+
+static s32 SwapOnce(void** seen, s32* count, void* data) {
+    s32 i;
+
+    for (i = 0; i < *count; i++) {
+        if (seen[i] == data) {
+            return 0;
+        }
+    }
+    assert(*count < SWAP_SEEN);
+    seen[(*count)++] = data;
+    return 1;
+}
+
+// H_KAWAI.BIN: field-format models whose pointers are PS1 addresses of the
+// file at 0x801A0000 (as N64_SwapPartAndAnimHeaders, field_model.c).
+static void SwapKawaiModels(void) {
+    HighwayKawaiHeader* header = (HighwayKawaiHeader*)0x801A0000;
+    FieldModelEntry* model;
+    FieldModelPart* part;
+    FieldModelAnimation* anim;
+    static void* seen[SWAP_SEEN]; // in the overlay's bss
+    s32 seenCount = 0;
+    u32* poly;
+    s32 m;
+    u32 i;
+    u32 n;
+
+    Swap32(&header->models);
+    for (m = 0; m < header->count; m++) {
+        model = &header->models[m];
+        Swap32(&model->translationX);
+        Swap32(&model->translationY);
+        Swap32(&model->translationZ);
+        model->scale = __builtin_bswap16(model->scale);
+        model->partsOffset = __builtin_bswap16(model->partsOffset);
+        model->animationOffset = __builtin_bswap16(model->animationOffset);
+        Swap32(&model->modelData);
+        Swap32(&model->partMatrices);
+        for (i = 0; i < model->boneCount; i++) {
+            u16* length = (u16*)(model->modelData + i * 4);
+            if (SwapOnce(seen, &seenCount, length)) {
+                *length = __builtin_bswap16(*length);
+            }
+        }
+        part = (FieldModelPart*)(model->modelData + model->partsOffset);
+        for (i = 0; i < model->partCount; i++, part++) {
+            if (!SwapOnce(seen, &seenCount, part)) {
+                continue;
+            }
+            part->polygonsOffset = __builtin_bswap16(part->polygonsOffset);
+            part->texCoordsOffset = __builtin_bswap16(part->texCoordsOffset);
+            part->texturesOffset = __builtin_bswap16(part->texturesOffset);
+            part->textureFlagsOffset = __builtin_bswap16(part->textureFlagsOffset);
+            part->packetBufferSize = __builtin_bswap16(part->packetBufferSize);
+            Swap32(&part->data);
+            Swap32(&part->packets);
+            if (!part->data || !SwapOnce(seen, &seenCount, part->data)) {
+                continue;
+            }
+            Swap32(part->data);
+            Swap16((u32)part->data + 4, (u32)part->data + 4 + part->vertexCount * 8);
+            for (n = 0; n < part->textureCount; n++) {
+                Swap32((u32*)(part->data + part->texturesOffset) + n);
+            }
+            // of each polygon, the vertex and texture coordinate indices;
+            // the colours between them are bytes
+            poly = (u32*)(part->data + part->polygonsOffset);
+            for (n = 0; n < part->polyGT4Count; n++, poly += 6) {
+                Swap32(&poly[0]);
+                Swap32(&poly[5]);
+            }
+            for (n = 0; n < part->polyGT3Count; n++, poly += 5) {
+                Swap32(&poly[0]);
+                Swap32(&poly[4]);
+            }
+            for (n = 0; n < part->polyFT4Count + part->polyFT3Count; n++, poly += 3) {
+                Swap32(&poly[0]);
+                Swap32(&poly[2]);
+            }
+            for (n = 0; n < part->polyF3Count + part->polyF4Count; n++, poly += 2) {
+                Swap32(&poly[0]);
+            }
+            for (n = 0; n < part->polyG3Count; n++, poly += 4) {
+                Swap32(&poly[0]);
+            }
+            for (n = 0; n < part->polyG4Count; n++, poly += 5) {
+                Swap32(&poly[0]);
+            }
+        }
+        anim = (FieldModelAnimation*)(model->modelData + model->animationOffset);
+        for (i = 0; i < model->animationCount; i++, anim++) {
+            if (!SwapOnce(seen, &seenCount, anim)) {
+                continue;
+            }
+            anim->frameCount = __builtin_bswap16(anim->frameCount);
+            anim->translationOffset = __builtin_bswap16(anim->translationOffset);
+            anim->staticTranslationsOffset = __builtin_bswap16(anim->staticTranslationsOffset);
+            anim->rotationOffset = __builtin_bswap16(anim->rotationOffset);
+            Swap32(&anim->data);
+            if (!anim->data || !SwapOnce(seen, &seenCount, anim->data)) {
+                continue;
+            }
+            Swap32(anim->data);
+            Swap16((u32)anim->data + anim->translationOffset,
+                   (u32)anim->data + anim->translationOffset + anim->frameCount * anim->translationCount * 2);
+            Swap16((u32)anim->data + anim->staticTranslationsOffset,
+                   (u32)anim->data + anim->staticTranslationsOffset + anim->staticTranslationCount * 2);
+        }
+    }
+}
+
+// H_XBIN.BIN at 0x80120000 (the addresses of highway.c's tables). The music
+// at its start is read as bytes by akao.c, and the prop patterns are bytes.
+static void SwapXbin(void) {
+    static const u32 propScripts[2][2] = {{0x80191160, 0x80192F9C}, {0x80194384, 0x80195FB0}};
+    static const u32 commands[2][2] = {{0x80192F9C, 0x801932C0}, {0x80195FB0, 0x801962BC}};
+    static const u32 events[2][2] = {{0x801933D0, 0x80193460}, {0x801963CC, 0x80196454}};
+    s32* lengths = (s32*)0x80196454;
+    s32* offsets = (s32*)0x8019647C;
+    u32 pathEnd = 0;
+    u32 a;
+    s32 i;
+
+    // model info, then the triangles' vertices
+    Swap16(0x8012200C, 0x80123104);
+    for (a = 0x80123104; a < 0x8018D1CC; a += 36) {
+        Swap16(a, a + 24);
+    }
+    // quads: the vertices, and the palette and page halfwords
+    for (a = 0x8018D1CC; a < 0x8019023C; a += 40) {
+        Swap16(a, a + 24);
+        Swap16(a + 30, a + 32);
+        Swap16(a + 34, a + 36);
+    }
+    for (i = 0; i < 2; i++) {
+        Swap16(propScripts[i][0], propScripts[i][1]);
+        for (a = commands[i][0]; a < commands[i][1]; a += 12) {
+            Swap16(a + 2, a + 12);
+        }
+        for (a = events[i][0]; a < events[i][1]; a += 4) {
+            Swap32((void*)a);
+        }
+    }
+    for (i = 0; i < 10; i++) {
+        Swap32(&lengths[i]);
+        Swap32(&offsets[i]);
+        if (offsets[i] + lengths[i] * 8 > pathEnd) {
+            pathEnd = offsets[i] + lengths[i] * 8;
+        }
+    }
+    Swap16(0x801964A4, 0x801964A4 + pathEnd);
+}
+
+void N64_HighwaySwapData(void) {
+    // sine and cosine by byte angle, in the overlay's own data
+    Swap16((u32)D_800B43C8, (u32)D_800B43C8 + 256 * 4);
+    SwapKawaiModels();
+    SwapXbin();
+}
+#endif

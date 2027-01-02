@@ -593,16 +593,29 @@ int N64_CdFastLoadLzs(int sectorNo, size_t size, void* dst) {
         }
     }
 
-    // Fallback: single-shot PI-DMA read + in-memory LZS decompress
+    // Fallback: single-shot PI-DMA read + in-memory LZS decompress. The stream
+    // starts with its length (little-endian), so read no more than that.
     uint32_t avail = e->size_bytes - offset;
-    uint32_t req = size > 0 ? (uint32_t)((size + 2047u) & ~2047u) : avail;
-    uint32_t to_read = req < avail ? req : avail;
-    if (to_read < 4) return 0;
+    uint8_t len[4];
+    if (avail < 4) return 0;
+    N64_DataSeek(fh, (int)offset);
+    if (N64_DataRead(len, 4, fh) != 4) return 0;
+    uint32_t to_read = (len[0] | (len[1] << 8) | (len[2] << 16) | ((uint32_t)len[3] << 24)) + 4u;
+    if (to_read < 4 || to_read > avail) return 0;
     uint8_t* raw = (uint8_t*)malloc(to_read);
+    int free_raw = 1;
+    // The caller's streaming decompressor does not work on N64, so a full heap
+    // must not fail: stage in PS1 RAM as above.
+    if (!raw && to_read <= 344u * 1024u) {
+        extern void N64_InvalidateTexPoolAndBgCache(void);
+        N64_InvalidateTexPoolAndBgCache();
+        raw = (uint8_t*)0x8000C800u;
+        free_raw = 0;
+    }
     if (!raw) return 0;
     N64_DataSeek(fh, (int)offset);
     N64_DataRead(raw, (int)to_read, fh);
     SystemLzsDecompress(raw, (uint8_t*)dst);
-    free(raw);
+    if (free_raw) free(raw);
     return 1;
 }

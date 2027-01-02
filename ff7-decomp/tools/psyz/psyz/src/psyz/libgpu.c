@@ -76,10 +76,17 @@ static void DispatchPackets(u_long* buf, int len) {
                 continue;
             }
             int next_code = (int)((buf[i + 1] >> 24) & 0xFF);
+            // A polygon that fills its packet is a polygon even if its red
+            // byte is E1-E6 and its x0 is 512-767 (next_code 0x02).
+            int verts = (be_prim_code & 0x08) ? 4 : 3;
+            int whole_poly =
+                i == 0 && be_prim_code < 0x40 &&
+                len == 1 + verts * ((be_prim_code & 0x04) ? 2 : 1) +
+                           ((be_prim_code & 0x10) ? verts - 1 : 0);
             int looks_like_gp0_reg =
                 (len - i == 2 && (buf[i + 1] == 0 || (next_code >= 0xE1 && next_code <= 0xE6))) ||
                 (next_code >= 0xE1 && next_code <= 0xE6) ||
-                next_code == 0x02;
+                (next_code == 0x02 && !whole_poly);
             if (!looks_like_gp0_reg) {
                 i += Draw_PushPrim(&buf[i], len - i) - 1;
                 continue;

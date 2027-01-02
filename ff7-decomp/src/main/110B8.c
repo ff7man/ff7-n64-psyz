@@ -1,6 +1,14 @@
 //! PSYQ=3.3 G=0
 #include "main_private.h"
 #include "unzip.h"
+#ifdef N64
+#include "../pc/mini_ovl.h"
+#define MINI_LOAD(id) (DrawSync(0), NativeMiniLoad(id))
+#define MINI_UNLOAD() (DrawSync(0), NativeMiniUnload())
+#else
+#define MINI_LOAD(id) ((void)0)
+#define MINI_UNLOAD() ((void)0)
+#endif
 
 #ifdef PLATFORM_PSYZ
 #define main GameMain
@@ -577,7 +585,9 @@ void main(void) {
                     while (SystemCdromReadChain()) {
                     }
                     SysGzipBinDecompress((GzHeader*)0x80180000, (u8*)0x800A0000);
+                    MINI_LOAD(OVL_HIGHWAY);
                     func_800A00D0();
+                    MINI_UNLOAD();
                     g_PrevGameState = GAMESTATE_HIGHWAY;
                     g_GameState = GAMESTATE_FIELD;
                     g_FieldState.eventCmd = EVTCMD_FIELD_MAP_CHANGE;
@@ -587,7 +597,9 @@ void main(void) {
                     while (SystemCdromReadChain()) {
                     }
                     SysGzipBinDecompress((GzHeader*)0x80180000, (u8*)0x800A0000);
+                    MINI_LOAD(OVL_CHOCOBO);
                     MINI_Chocobo();
+                    MINI_UNLOAD();
                     g_PrevGameState = GAMESTATE_CHOCOBO;
                     g_GameState = GAMESTATE_FIELD;
                     g_FieldState.eventCmd = EVTCMD_FIELD_MAP_CHANGE;
@@ -597,7 +609,9 @@ void main(void) {
                     while (SystemCdromReadChain()) {
                     }
                     SysGzipBinDecompress((GzHeader*)0x80180000, (u8*)0x800A0000);
+                    MINI_LOAD(OVL_SNOBO);
                     func_800A0390();
+                    MINI_UNLOAD();
                     g_PrevGameState = GAMESTATE_SNOWBOARD1;
                     g_GameState = GAMESTATE_FIELD;
                     g_FieldState.eventCmd = EVTCMD_FIELD_MAP_CHANGE;
@@ -607,7 +621,9 @@ void main(void) {
                     while (SystemCdromReadChain()) {
                     }
                     SysGzipBinDecompress((GzHeader*)0x80180000, (u8*)0x800A0000);
+                    MINI_LOAD(OVL_SNOBO2);
                     func_800A0448();
+                    MINI_UNLOAD();
                     g_PrevGameState = GAMESTATE_SNOWBOARD2;
                     g_GameState = GAMESTATE_FIELD;
                     g_FieldState.eventCmd = EVTCMD_FIELD_MAP_CHANGE;
@@ -617,7 +633,9 @@ void main(void) {
                     while (SystemCdromReadChain()) {
                     }
                     SysGzipBinDecompress((GzHeader*)0x80180000, (u8*)0x800A0000);
+                    MINI_LOAD(OVL_CONDOR);
                     func_800B6B58();
+                    MINI_UNLOAD();
                     g_PrevGameState = GAMESTATE_FORTCONDOR;
                     g_GameState = GAMESTATE_FIELD;
                     g_FieldState.eventCmd = EVTCMD_FIELD_MAP_CHANGE;
@@ -627,7 +645,9 @@ void main(void) {
                     while (SystemCdromReadChain()) {
                     }
                     SysGzipBinDecompress((GzHeader*)0x80180000, (u8*)0x800A0000);
+                    MINI_LOAD(OVL_JET);
                     minigameResult = MINI_Jet();
+                    MINI_UNLOAD();
                     Savemap.memory_bank_1[354] = minigameResult;
                     Savemap.memory_bank_1[355] = minigameResult >> 8;
                     g_PrevGameState = GAMESTATE_JET;
@@ -639,7 +659,9 @@ void main(void) {
                     while (SystemCdromReadChain()) {
                     }
                     SysGzipBinDecompress((GzHeader*)0x80180000, (u8*)0x800A0000);
+                    MINI_LOAD(OVL_SUBMAR);
                     minigameResult = func_800A00BC(Savemap.memory_bank_1[861]);
+                    MINI_UNLOAD();
                     Savemap.memory_bank_1[862] = minigameResult;
                     Savemap.memory_bank_1[863] = minigameResult >> 8;
                     g_PrevGameState = GAMESTATE_SUBMARIME;

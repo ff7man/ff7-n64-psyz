@@ -182,7 +182,14 @@ s32 HighwayApplyModelLightingToPacket(FieldModelEntry* model, u8* light) {
 
 extern u8 g_HighwayKawaiBufferIndex[4];
 
-#ifdef PLATFORM_PSYZ
+#ifdef N64
+// the registers of PSY-Z's GTE (the colours are kept byte-swapped there)
+#include <psyz/gte_inline_n64.h>
+#define gte_ldmac(r0, r1, r2) (g_psyz_gte.mac1 = (r0), g_psyz_gte.mac2 = (r1), g_psyz_gte.mac3 = (r2))
+#define gte_strgb0(r0) (*(u32*)(r0) = __builtin_bswap32(g_psyz_gte.rgb0))
+#define gte_strgb1(r0) (*(u32*)(r0) = __builtin_bswap32(g_psyz_gte.rgb1))
+#define gte_strgb2(r0) (*(u32*)(r0) = __builtin_bswap32(g_psyz_gte.rgb2))
+#elif defined(PLATFORM_PSYZ)
 #define gte_ldmac(r0, r1, r2)
 #define gte_strgb0(r0)
 #define gte_strgb1(r0)
@@ -234,7 +241,7 @@ void func_800B2F2C(FieldModelPart* part, s16 r, s16 g, s16 b) {
     cg = g << 4;
     cb = b << 4;
     if (*(s32*)0x1F800200 & 1) {
-        counts = *(u32*)&part->polyGT4Count;
+        counts = PS1_RGBA32(*(u32*)&part->polyGT4Count); // GT4/F3 count in the low byte
         n = counts & 0xFF;
         for (i = 0; i < n; i++, pkt += sizeof(POLY_GT4), poly += 0x18) {
             code = ((POLY_GT4*)pkt)->code;
@@ -273,7 +280,7 @@ void func_800B2F2C(FieldModelPart* part, s16 r, s16 g, s16 b) {
             gte_strgb2(&((POLY_FT3*)pkt)->r0);
             ((POLY_FT3*)pkt)->code = code;
         }
-        counts = *(u32*)&part->polyF3Count;
+        counts = PS1_RGBA32(*(u32*)&part->polyF3Count); // GT4/F3 count in the low byte
         n = counts & 0xFF;
         for (i = 0; i < n; i++, pkt += sizeof(POLY_F3), poly += 0x8) {
             code = ((POLY_F3*)pkt)->code;
@@ -314,7 +321,7 @@ void func_800B2F2C(FieldModelPart* part, s16 r, s16 g, s16 b) {
         }
     } else {
         // Only relight packets that are linked into an ordering table.
-        counts = *(u32*)&part->polyGT4Count;
+        counts = PS1_RGBA32(*(u32*)&part->polyGT4Count); // GT4/F3 count in the low byte
         n = counts & 0xFF;
         for (i = 0; i < n; i++, pkt += sizeof(POLY_GT4), poly += 0x18) {
             if (MODEL_PRIM_LINKED(pkt)) {
@@ -361,7 +368,7 @@ void func_800B2F2C(FieldModelPart* part, s16 r, s16 g, s16 b) {
                 ((POLY_FT3*)pkt)->code = code;
             }
         }
-        counts = *(u32*)&part->polyF3Count;
+        counts = PS1_RGBA32(*(u32*)&part->polyF3Count); // GT4/F3 count in the low byte
         n = counts & 0xFF;
         for (i = 0; i < n; i++, pkt += sizeof(POLY_F3), poly += 0x8) {
             if (MODEL_PRIM_LINKED(pkt)) {
