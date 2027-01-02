@@ -3376,6 +3376,7 @@ void N64_VSyncResetAnchor(void) {
 extern void* __real_malloc_uncached(size_t size);
 extern void __real_free_uncached(void* ptr);
 extern uint8_t g_WmSetModelPackets[];
+extern uint32_t NativeFieldModelSpillUsed(void); // src/pc/stubs_field.c
 
 #define N64_MOVIE_NUM_REGIONS 5
 
@@ -3422,9 +3423,13 @@ static void N64_MovieArenaBegin(int mode, void* movie_buf) {
         s_movie_regions[1] = (N64MovieUncachedRegion){ .base = 0x801B0000u, .cap = 0x50000u, .used = 0, .enabled = 1 };
     }
     s_movie_regions[2] = (N64MovieUncachedRegion){ .base = 0x8000C800u, .cap = MOVIE_ARENA_BG_CAP, .used = 0, .enabled = (mode == 0) };
-    // g_WmSetModelPackets (181.7 KB) is exclusively used by Battle & World Map, never Field or Ending
+    // g_WmSetModelPackets (181.7 KB) belongs to Battle & World Map; Field and Ending do not use it,
     uintptr_t wm_base = ((uintptr_t)g_WmSetModelPackets + 63u) & ~63u;
-    s_movie_regions[3] = (N64MovieUncachedRegion){ .base = wm_base, .cap = 176u * 1024u, .used = 0, .enabled = 1 };
+    // but for the packets of a field with many models (stubs_field.c)
+    const uint32_t spill = (NativeFieldModelSpillUsed() + 63u) & ~63u;
+    s_movie_regions[3] = (N64MovieUncachedRegion){
+        .base = wm_base + spill, .cap = spill < 176u * 1024u ? 176u * 1024u - spill : 0, .used = 0, .enabled = 1
+    };
     // 0x800A0000..0x80114000 (464 KB = 4 DPB frames) is PS1 overlay RAM unused by native Field C code
     // (Ending uses 0x800D0000+, leaving 0x800A0000..0x800D0000 = 192 KB free there too).
     s_movie_regions[4] = (N64MovieUncachedRegion){
