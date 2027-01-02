@@ -779,6 +779,11 @@ static void JetLoadSmallFile(Yamada* file, void* dst) {
 }
 #endif
 
+#ifdef N64
+void N64_JetSwapTexAdr(u_long** tims);
+void N64_JetSwapXbin(JetXbinAdr* adr);
+#endif
+
 static void JetLoadAssets(void) {
     RECT unused;
 
@@ -795,6 +800,9 @@ static void JetLoadAssets(void) {
     while (SystemCdromReadChain())
         ;
 
+#ifdef N64
+    N64_JetSwapTexAdr(g_JetTexAdr);
+#endif
     JetSpriteTablesInit();
 
 #ifdef PLATFORM_PSYZ
@@ -807,6 +815,9 @@ static void JetLoadAssets(void) {
     SysCdromStartLoadLzs(g_JetAssetFiles[3].loc, g_JetAssetFiles[3].len, JET_ASSET_ADDR, NULL);
     while (SystemCdromReadChain())
         ;
+#ifdef N64
+    N64_JetSwapXbin(&g_JetXbinAdr);
+#endif
 }
 
 // Upload the nine loaded TIMs and build the sprite tpage/clut tables.
