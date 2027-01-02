@@ -609,8 +609,25 @@ int N64_CdFastLoadLzs(int sectorNo, size_t size, void* dst) {
         raw = (uint8_t*)0x8000C800u;
         free_raw = 0;
     }
-    if (!raw) return 0;
     N64_DataSeek(fh, (int)offset);
+    if (!raw) {
+        // Too large to stage (MINI/XBIN2.BIN): the game's chunked extractor,
+        // fed from its own disc buffer.
+        extern u8 D_800698F0[0x4800];
+        extern u8* D_80034CF0;
+        extern void SysCdromSetLzsExtract(void* src, void* dst);
+        extern s32 func_80034D5C(void);
+        uint32_t done = 0;
+        SysCdromSetLzsExtract(D_800698F0, dst);
+        while (done < to_read) {
+            uint32_t n = to_read - done < sizeof(D_800698F0) ? to_read - done : sizeof(D_800698F0);
+            N64_DataRead(D_800698F0, (int)n, fh);
+            done += n;
+            D_80034CF0 = D_800698F0;
+            if (!func_80034D5C()) break;
+        }
+        return 1;
+    }
     N64_DataRead(raw, (int)to_read, fh);
     SystemLzsDecompress(raw, (uint8_t*)dst);
     if (free_raw) free(raw);
