@@ -19,9 +19,14 @@ ninja -C build_ff7_n64 ff7
 
 cd build_ff7_n64
 cp ff7 ff7.elf.stripped
+# the minigame overlays (ff7_n64.ld) go into the ROM filesystem
+mkdir -p slim_root/ovl
+for o in highway chocobo snobo snobo2 condor jet submar; do
+    mips64-elf-objcopy -O binary --only-section=.ovl_$o ff7 slim_root/ovl/$o.ovl
+    mips64-elf-objcopy --remove-section=.ovl_$o --remove-section=.ovl_${o}_bss ff7.elf.stripped
+done
 mips64-elf-strip -s ff7.elf.stripped
 n64elfcompress -o . -c 1 ff7.elf.stripped
-mkdir -p slim_root
 echo "game data is in sd:/ff7.dat" > slim_root/README
 mkdfs slim.dfs slim_root > /dev/null
 n64tool --toc --title "FINAL FANTASY VII" --output ../ff7_slim.z64 --align 256 ff7.elf.stripped slim.dfs
