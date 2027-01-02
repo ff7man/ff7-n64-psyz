@@ -340,7 +340,9 @@ typedef struct {
     u32 alloc_cap;
     uint16_t* alloc_buf;
     surface_t surf;
+    uint16_t* pal; // CI formats only
 } N64TexEntry;
+_Static_assert(sizeof(N64TexEntry) <= 48, "s_tex_cache has 48 KB");
 
 static uint8_t* const s_tex_pool_base = (uint8_t*)0x8000C800u;
 static uint32_t s_tex_pool_used = BG_CACHE_BYTES;
@@ -440,6 +442,8 @@ static inline uint32_t BgTpageMask(u16 tpage) {
     return m;
 }
 
+static void CiInvalidate(int rx, int ry, int rx1, int ry1);
+
 static void InvalidateVramRect(int rx, int ry, int rw, int rh) {
     if (rw <= 0 || rh <= 0) return;
     int rx1 = rx + rw;
@@ -458,6 +462,7 @@ static void InvalidateVramRect(int rx, int ry, int rw, int rh) {
             s_bg_dirty_cluts |= (uint16_t)(1u << (cy - 480));
         }
     }
+    CiInvalidate(rx, ry, rx1, ry1);
     for (int i = 0; i < TEX_CACHE_SLOTS; i++) {
         N64TexEntry* e = &s_tex_cache[i];
         if (e->gen != s_vram_gen) continue;
@@ -542,6 +547,187 @@ static inline uint32_t Bgr555ToStpRgba32(u16 c, int tex_mode) {
     return (r8 << 24) | (g8 << 16) | (b8 << 8) | 128u;
 }
 
+// ---- Shared index pages ----
+// A scene can ask for so many overlapping tiles of one indexed texture page that
+// their copies overflow the pool every frame (battle 310: 167 KB of tiles from a
+// 64 KB page). A page that did so gets one copy of its indices instead, filled
+// in 16x16 blocks as tiles need them; its tiles point into it and share
+// palettes. Other pages keep one copy per tile.
+#define CI_PAGES 6
+#define CI_PALS 12
+typedef struct {
+    uint8_t* data;
+    uint32_t epoch; // s_pool_epoch when made, 0 when free
+    uint32_t done[8];
+    uint8_t key;
+} N64CiPage;
+typedef struct {
+    uint16_t* data;
+    uint32_t epoch;
+    u16 clut, count;
+} N64CiPal;
+static N64CiPage s_ci_page[CI_PAGES];
+static N64CiPal s_ci_pal[CI_PALS];
+static uint32_t s_ci_demand[64]; // bytes of tiles converted since the last wipe
+static uint64_t s_ci_paged;      // pages that get a shared copy
+static uint32_t s_ci_epoch;
+volatile int g_n64_ci_pages = 1; // 0 off, 1 after an overflow, 2 always (testing)
+
+// page number and depth
+static inline int CiPageKey(u16 tp) { return (tp & 0x1F) | (((tp >> 7) & 1) << 5); }
+static inline uint32_t CiPageBytes(int key) { return (key & 32) ? 0x10000u : 0x8000u; }
+
+static void TexPoolWipe(uint32_t min_start) {
+    FlushAllBatches();
+    rspq_wait();
+    s_prof_waits++;
+    // what was asked for since the last wipe decides which pages are shared
+    if (s_ci_epoch != s_pool_epoch) {
+        s_ci_paged = 0;
+        memset(s_ci_demand, 0, sizeof(s_ci_demand));
+    }
+    for (int k = 0; k < 64; k++) {
+        if (s_ci_demand[k] >= CiPageBytes(k)) s_ci_paged |= 1ull << k;
+        s_ci_demand[k] = 0;
+    }
+    s_tex_pool_used = min_start;
+    s_vram_gen++;
+    s_pool_epoch++;
+    s_pool_in_bg = 0;
+    s_ci_epoch = s_pool_epoch;
+}
+
+static uint8_t* TexPoolTake(uint32_t bytes) {
+    if (s_tex_pool_used < BG_CACHE_BYTES) {
+        s_pool_in_bg = 1;
+    }
+    uint8_t* p = s_tex_pool_base + s_tex_pool_used;
+    s_tex_pool_used += bytes;
+    return p;
+}
+
+// Room for `bytes` more, wiping the pool if needed
+static void TexPoolReserve(uint32_t bytes) {
+    uint32_t min_start = (s_movie_arena_active && s_movie_arena_use_bg)
+                             ? MOVIE_ARENA_BG_CAP
+                             : ((s_bg_valid || s_swirl_tex_ready) ? BG_CACHE_BYTES : 0u);
+    if (s_tex_pool_used < min_start) {
+        s_tex_pool_used = min_start;
+    }
+    if (s_tex_pool_used + bytes > TEX_POOL_BYTES) {
+        TexPoolWipe(min_start);
+    }
+}
+
+// Drops the copies a VRAM write touches. Tiles outside the written rectangle keep
+// using the old memory, which stays as it is until the pool is wiped.
+static void CiInvalidate(int rx, int ry, int rx1, int ry1) {
+    for (int i = 0; i < CI_PAGES; i++) {
+        N64CiPage* p = &s_ci_page[i];
+        if (p->epoch != s_pool_epoch) continue;
+        const int x = (p->key & 0xF) * 64, y = ((p->key >> 4) & 1) * 256;
+        const int w = (p->key & 32) ? 128 : 64;
+        if (x < rx1 && x + w > rx && y < ry1 && y + 256 > ry) {
+            p->epoch = 0;
+            // it is being written: do not share it again
+            s_ci_paged &= ~(1ull << p->key);
+        }
+    }
+    for (int i = 0; i < CI_PALS; i++) {
+        N64CiPal* p = &s_ci_pal[i];
+        if (p->epoch != s_pool_epoch) continue;
+        const int x = (p->clut & 0x3F) * 16, y = (p->clut >> 6) & 511;
+        if (x < rx1 && x + p->count > rx && y >= ry && y < ry1) p->epoch = 0;
+    }
+}
+
+static void CiConvertPalette(uint16_t* pal, u16 clut, int count) {
+    const u16* row = &SoftwareRasterizer_GetVram()[((clut >> 6) & 511) * VRAM_W];
+    const int x = (clut & 0x3F) * 16;
+    for (int i = 0; i < count; i++) {
+        u16 t = row[(x + i) & 1023];
+        pal[i] = t ? Bgr555ToRgba5551(t) : 0;
+    }
+    data_cache_hit_writeback(pal, count * 2);
+}
+
+// The indices of one 16x16 block in N64 order
+static void CiConvertBlock(uint8_t* page, int key, int bx, int by) {
+    const u16* vram = SoftwareRasterizer_GetVram();
+    const int tx = (key & 0xF) * 64, ty = ((key >> 4) & 1) * 256;
+    const int words = (key & 32) ? 8 : 4; // per block row
+    for (int v = by * 16; v < by * 16 + 16; v++) {
+        const u16* src = &vram[((ty + v) & 511) * VRAM_W];
+        u16* dst = (u16*)(page + v * words * 32) + bx * words;
+        for (int i = 0; i < words; i++) {
+            u16 t = src[(tx + bx * words + i) & 1023];
+            if (!(key & 32)) t = (u16)(((t & 0x0F0F) << 4) | ((t >> 4) & 0x0F0F));
+            dst[i] = (u16)((t << 8) | (t >> 8));
+        }
+        data_cache_hit_writeback(dst, words * 2);
+    }
+}
+
+// A tile as a window into the shared copy of its page, with a shared palette
+static int CiSharedTile(N64TexEntry* e, u16 tp, u16 clut, int u0, int v0, int w, int h) {
+    const int key = CiPageKey(tp);
+    const int count = (key & 32) ? 256 : 16;
+    const int stride = (key & 32) ? 256 : 128;
+    // the movie arena leaves too little of the pool
+    if (s_movie_arena_active) return 0;
+    N64CiPage *page, *free_page;
+    N64CiPal *pal, *free_pal;
+    // make room for what is missing; a wipe in doing so loses the rest too
+    for (int pass = 0; pass < 2; pass++) {
+        page = free_page = NULL;
+        for (int i = 0; i < CI_PAGES; i++) {
+            if (s_ci_page[i].epoch != s_pool_epoch) free_page = &s_ci_page[i];
+            else if (s_ci_page[i].key == key) page = &s_ci_page[i];
+        }
+        pal = free_pal = NULL;
+        for (int i = 0; i < CI_PALS; i++) {
+            if (s_ci_pal[i].epoch != s_pool_epoch) free_pal = &s_ci_pal[i];
+            else if (s_ci_pal[i].clut == clut && s_ci_pal[i].count == count) pal = &s_ci_pal[i];
+        }
+        const uint32_t need = (page ? 0 : CiPageBytes(key)) + (pal ? 0 : (uint32_t)(count * 2 + 15) & ~15u);
+        const uint32_t epoch = s_pool_epoch;
+        if (need) TexPoolReserve(need);
+        if (epoch == s_pool_epoch) break;
+    }
+    if ((!page && !free_page) || (!pal && !free_pal)) return 0;
+    if (!page) {
+        page = free_page;
+        page->data = TexPoolTake(CiPageBytes(key));
+        page->epoch = s_pool_epoch;
+        page->key = (uint8_t)key;
+        memset(page->done, 0, sizeof(page->done));
+    }
+    if (!pal) {
+        pal = free_pal;
+        pal->data = (uint16_t*)TexPoolTake((count * 2 + 15) & ~15);
+        pal->epoch = s_pool_epoch;
+        pal->clut = clut;
+        pal->count = (u16)count;
+        CiConvertPalette(pal->data, clut, count);
+    }
+    for (int by = v0 >> 4; by <= (v0 + h - 1) >> 4; by++) {
+        for (int bx = u0 >> 4; bx <= (u0 + w - 1) >> 4; bx++) {
+            const int bit = by * 16 + bx;
+            if (!(page->done[bit >> 5] & (1u << (bit & 31)))) {
+                CiConvertBlock(page->data, key, bx, by);
+                page->done[bit >> 5] |= 1u << (bit & 31);
+            }
+        }
+    }
+    e->surf = surface_make(page->data + v0 * stride + ((key & 32) ? u0 : u0 / 2),
+                           (key & 32) ? FMT_CI8 : FMT_CI4, (uint16_t)w, (uint16_t)h, (uint16_t)stride);
+    e->pal = pal->data;
+    // the entry owns no memory of its own
+    e->alloc_buf = NULL;
+    e->alloc_cap = 0;
+    return 1;
+}
+
 static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int v0, int w, int h, int shrink, int tex_mode) {
     s_mc_used_ev |= MC_CellMask(tpage, clut);
     if (w <= 0) w = 1;
@@ -574,6 +760,15 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
                 tp |= 0x800;
             }
         }
+    }
+    // can this tile be a window into a shared page? (rows must start 8-byte aligned)
+    int shared = 0;
+    if (ci && g_n64_ci_pages && shrink == 1 && s_twin_and_x == 0xFF && s_twin_and_y == 0xFF &&
+        s_twin_or_x == 0 && s_twin_or_y == 0 && u0 >= 0 && v0 >= 0 && u0 + w <= 256 && v0 + h <= 256 &&
+        (u0 & (ci == 256 ? 7 : 15)) == 0) {
+        shared = g_n64_ci_pages > 1 ||
+                 (s_ci_epoch == s_pool_epoch && ((s_ci_paged >> CiPageKey(tp)) & 1));
+        if (shared) tp |= 0x1000;
     }
 
     uint32_t cur_k1_hi = ((uint32_t)tp << 16) | (uint32_t)clut;
@@ -643,31 +838,26 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     if (!e) e = &s_tex_cache[hash & (TEX_CACHE_SLOTS - 1)];
 
     uint16_t* dst = NULL;
+    if (ci) {
+        if (s_ci_epoch != s_pool_epoch) {
+            s_ci_paged = 0;
+            memset(s_ci_demand, 0, sizeof(s_ci_demand));
+            s_ci_epoch = s_pool_epoch;
+        }
+        s_ci_demand[CiPageKey(tp)] += alloc_bytes;
+        if (shared && CiSharedTile(e, tp, clut, u0, v0, dw, dh)) {
+            s_prof_misses++;
+            e->pool_epoch = s_pool_epoch;
+            goto filled;
+        }
+    }
     if (e->gen != s_vram_gen && e->pool_epoch == s_pool_epoch && e->alloc_buf != NULL &&
         e->alloc_cap >= alloc_bytes &&
         (e->gen != 0 || e->twin_key + 1u < (u32)s_vsync_count)) {
         dst = e->alloc_buf;
     } else {
-        uint32_t min_start = (s_movie_arena_active && s_movie_arena_use_bg)
-                                 ? MOVIE_ARENA_BG_CAP
-                                 : ((s_bg_valid || s_swirl_tex_ready) ? BG_CACHE_BYTES : 0u);
-        if (s_tex_pool_used < min_start) {
-            s_tex_pool_used = min_start;
-        }
-        if (s_tex_pool_used + alloc_bytes > TEX_POOL_BYTES) {
-            FlushAllBatches();
-            rspq_wait();
-            s_prof_waits++;
-            s_tex_pool_used = min_start;
-            s_vram_gen++;
-            s_pool_epoch++;
-            s_pool_in_bg = 0;
-        }
-        if (s_tex_pool_used < BG_CACHE_BYTES) {
-            s_pool_in_bg = 1;
-        }
-        dst = (uint16_t*)(s_tex_pool_base + s_tex_pool_used);
-        s_tex_pool_used += alloc_bytes;
+        TexPoolReserve(alloc_bytes);
+        dst = (uint16_t*)TexPoolTake(alloc_bytes);
         e->pool_epoch = s_pool_epoch;
         e->alloc_buf = dst;
         e->alloc_cap = alloc_bytes;
@@ -706,6 +896,7 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
             }
         }
         u16* pal = (u16*)((uint8_t*)dst + ci_stride * dh);
+        e->pal = pal;
         for (int i = 0; i < ci; i++) {
             u16 t = clut_row[(cx_base + i) & 1023];
             pal[i] = t ? Bgr555ToRgba5551(t) : 0;
@@ -809,6 +1000,12 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     data_cache_hit_writeback(dst, bytes);
     s_prof_decode_us += (uint32_t)TICKS_TO_US(timer_ticks()) - dec_t0;
 
+    if (ci) {
+        e->surf = surface_make(dst, ci == 256 ? FMT_CI8 : FMT_CI4, (uint16_t)dw, (uint16_t)dh, (uint16_t)ci_stride);
+    } else {
+        e->surf = surface_make(dst, is_32bit ? FMT_RGBA32 : FMT_RGBA16, (uint16_t)dw, (uint16_t)dh, (uint16_t)(stride_px * pix_bytes));
+    }
+filled:
     e->tpage = tp;
     e->clut = clut;
     e->u0 = (u16)u0;
@@ -817,11 +1014,6 @@ static const surface_t* GetPs1TexSurfaceScaled(u16 tpage, u16 clut, int u0, int 
     e->h = (u16)h;
     e->twin_key = twin_key;
     e->gen = s_vram_gen;
-    if (ci) {
-        e->surf = surface_make(dst, ci == 256 ? FMT_CI8 : FMT_CI4, (uint16_t)dw, (uint16_t)dh, (uint16_t)ci_stride);
-    } else {
-        e->surf = surface_make(dst, is_32bit ? FMT_RGBA32 : FMT_RGBA16, (uint16_t)dw, (uint16_t)dh, (uint16_t)(stride_px * pix_bytes));
-    }
     s_mru_k1_hi = cur_k1_hi;
     s_mru_k1_lo = cur_k1_lo;
     s_mru_k2_hi = cur_k2_hi;
@@ -1304,7 +1496,9 @@ static inline void FastUploadTile0(const surface_t* surf) {
     int h = surf->height;
     if (fmt == FMT_CI4 || fmt == FMT_CI8) {
         rdpq_tex_upload(TILE0, surf, NULL);
-        rdpq_tex_upload_tlut((uint16_t*)((uint8_t*)surf->buffer + surf->stride * h), 0,
+        // CI surfaces only come from the texture cache
+        const N64TexEntry* e = (const N64TexEntry*)((const uint8_t*)surf - offsetof(N64TexEntry, surf));
+        rdpq_tex_upload_tlut(e->pal, 0,
                              fmt == FMT_CI8 ? 256 : 16);
         return;
     }
